@@ -9,8 +9,19 @@ from rdflib import Literal, RDF, URIRef
 import rdf_manager as db
 
 
-KINDS = {'progress': '実施状況', 'implementation': '実施実績', 'evaluation': '評価結果', 'source': '根拠資料'}
-CONFIRMATIONS = {'未確認', '原資料確認済み', '二次資料で確認', '追加確認が必要'}
+KINDS = {
+    'progress': '実施状況',
+    'implementation': '実施実績',
+    'evaluation': '評価結果',
+    'failure': '失敗・未達',
+    'limitation': '継続課題',
+    'decision': '設計判断・転換',
+    'source': '根拠資料',
+}
+RESULT_KINDS = {'implementation', 'evaluation', 'failure', 'limitation'}
+CONFIRMATIONS = {'未確認', '原資料確認済み', '二次資料で確認', '口頭聞き取りで確認', '追加確認が必要'}
+SOURCE_KINDS = {'参考資料', '一次公刊資料', '公式文書・報告書', '口頭聞き取り（未公刊）'}
+DECISION_KINDS = {'技術選択', '代替転換', '用途展開', '運用・制度化'}
 
 
 def save_record(body):
@@ -45,8 +56,8 @@ def save_record(body):
                 or str(g.value(article, db.RITOU['種別'])) != '研究・実践記事'
                 or activity not in associations(g, article)['research']):
             raise ValueError('この研究に紐付く研究・実践記事を選択してください')
-        if body.record_kind not in {'implementation', 'evaluation'}:
-            raise ValueError('記事から整理する種類は実施実績または評価結果を選択してください')
+        if body.record_kind not in RESULT_KINDS:
+            raise ValueError('記事から整理する種類は実施実績・評価結果・失敗・未達・継続課題から選択してください')
         filename = str(g.value(article, db.RITOU['ファイルパス']) or (body.article_id + '.md'))
         if Path(filename).name != filename:
             raise ValueError('記事のファイルパスが不正です')
@@ -65,6 +76,7 @@ def save_record(body):
         if (existing, RDF.type, db.RITOU.Evidence) in g:
             return {'record_id': evidence_id,
                     'result_id': db.node_to_id(g.value(existing, db.RITOU['記述対象'])),
+                    'decision_id': None,
                     'source_id': db.node_to_id(g.value(existing, db.RITOU['出典']))}
 
     def text(node, key, value):
@@ -105,8 +117,11 @@ def save_record(body):
         else:
             if not body.source_title.strip():
                 raise ValueError('資料名を入力してください')
+            source_kind = (getattr(body, 'source_kind', '') or '参考資料').strip()
+            if source_kind not in SOURCE_KINDS:
+                raise ValueError('資料区分が不正です')
             text(source, 'タイトル', body.source_title)
-            text(source, '資料区分', '参考資料')
+            text(source, '資料区分', source_kind)
             text(source, '発行時点', body.source_published)
             text(source, '説明', body.source_description)
             url = body.source_url.strip()
@@ -141,7 +156,39 @@ def save_record(body):
     g.add((evidence, RDF.type, db.RITOU.Evidence))
     target = activity
     result = None
-    if body.record_kind != 'progress':
+    decision = None
+    if body.record_kind == 'decision':
+        decision_kind = (getattr(body, 'decision_kind', '') or '技術選択').strip()
+        if decision_kind not in DECISION_KINDS:
+            raise ValueError('設計判断の区分を選択してください')
+        decision = db.RITOU['decision_' + uuid4().hex[:16]]
+        g.add((decision, RDF.type, db.RITOU.DesignDecision))
+        g.add((decision, db.RITOU['対象活動'], activity))
+        g.add((activity, db.RITOU['設計判断を持つ'], decision))
+        text(decision, 'タイトル', headline)
+        text(decision, '判断区分', decision_kind)
+        text(decision, '契機・理由', getattr(body, 'decision_trigger', ''))
+        text(decision, '概要', content)
+        text(decision, '説明', content)
+        text(decision, '活動時期', body.activity_period)
+        text(decision, '記録時点', now)
+        if author:
+            g.add((decision, db.RITOU['記録者'], author))
+        link_specs = [
+            ('契機とする', getattr(body, 'trigger_ids', []) or [], {'Condition', 'Result', 'Issue'}),
+            ('見直し元', getattr(body, 'from_ids', []) or [], {'Technology', 'Resource', 'Research'}),
+            ('採用・展開先', getattr(body, 'to_ids', []) or [], {'Technology', 'Resource', 'Research'}),
+        ]
+        for predicate, ref_ids, allowed in link_specs:
+            for ref_id in dict.fromkeys(str(v).strip().lstrip(':') for v in ref_ids if str(v).strip()):
+                ref_node = db.RITOU[ref_id]
+                ref_types = {db.node_to_id(t) for t in g.objects(ref_node, RDF.type)}
+                if not ref_types.intersection(allowed):
+                    raise ValueError(f'{predicate}に指定された項目が見つからないか種類が一致しません')
+                g.add((decision, db.RITOU[predicate], ref_node))
+        target = decision
+        touched.add(decision)
+    elif body.record_kind in RESULT_KINDS:
         result = db.RITOU['result_' + uuid4().hex[:16]]
         g.add((result, RDF.type, db.RITOU.Result))
         text(result, 'タイトル', headline)
@@ -173,4 +220,9 @@ def save_record(body):
     for node in touched:
         db.validate_entity(g, node)
     db.save_graph(g)
-    return {'record_id': db.node_to_id(evidence), 'result_id': db.node_to_id(result) if result else None, 'source_id': db.node_to_id(source)}
+    return {
+        'record_id': db.node_to_id(evidence),
+        'result_id': db.node_to_id(result) if result else None,
+        'decision_id': db.node_to_id(decision) if decision else None,
+        'source_id': db.node_to_id(source),
+    }

@@ -40,6 +40,8 @@ class IssueInput(BaseModel):
     new_target_latitude: float | None = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
     new_target_longitude: float | None = Field(default=None, ge=-180, le=180, allow_inf_nan=False)
     new_target_precision: Choice['おおよその場所','施設・現場の位置'] = 'おおよその場所'
+    condition_ids: list[str] | None = Field(default=None, max_length=30)
+    new_condition: str = Field(default='', max_length=200)
 
     @model_validator(mode='after')
     def valid(self):
@@ -132,6 +134,8 @@ def list_issues():
                     status=text(node,'課題状況') or '未整理',
                     created_at=text(node,'作成日'), updated_at=text(node,'課題更新日時'),
                     targets=[place_record(g,n) for n in sorted(g.subjects(db.RITOU['抱える'],node),key=str)],
+                    conditions=[{'id':db.node_to_id(n),'title':label(n),'condition_type':text(n,'条件種別')}
+                                for n in sorted(g.objects(node,db.RITOU['要因とする']),key=str)],
                     research=[{'id':db.node_to_id(n),'title':label(n)} for n in g.subjects(db.RITOU['解決を試みる'],node)])
         items.append(item)
     return {'items': sorted(items,key=lambda x:(x['updated_at'] or x['created_at'],x['id']),reverse=True), 'states':STATES}
@@ -152,6 +156,10 @@ def save_issue(body: IssueInput):
             for id_ in ids:
                 if (db.RITOU[id_],RDF.type,db.RITOU[cls]) not in g:
                     raise ValueError('関連先の地域・現場または研究・活動が見つかりません')
+        if body.condition_ids is not None:
+            for id_ in body.condition_ids:
+                if (db.RITOU[id_],RDF.type,db.RITOU.Condition) not in g:
+                    raise ValueError('関連先の地域条件・制約が見つかりません')
         g.add((node,RDF.type,db.RITOU.Issue))
         values={predicate:getattr(body,field).strip() for field,predicate in FIELDS.items()}
         values['概要']=body.description.strip()[:500]
@@ -176,6 +184,22 @@ def save_issue(body: IssueInput):
         for predicate,ids in [('抱える',targets),('解決を試みる',body.research_ids)]:
             g.remove((None,db.RITOU[predicate],node))
             for id_ in set(ids): g.add((db.RITOU[id_],db.RITOU[predicate],node))
+        if body.condition_ids is not None or body.new_condition.strip():
+            condition_nodes=[]
+            if body.condition_ids is not None:
+                condition_nodes=[db.RITOU[id_] for id_ in dict.fromkeys(body.condition_ids)]
+            else:
+                condition_nodes=list(g.objects(node,db.RITOU['要因とする']))
+            if body.new_condition.strip():
+                from portfolio import _reference
+                cond_node=_reference(g,body.new_condition.strip(),'Condition')
+                if not list(g.objects(cond_node,db.RITOU['タイトル'])):
+                    g.add((cond_node,db.RITOU['タイトル'],Literal(body.new_condition.strip())))
+                db.validate_entity(g,cond_node)
+                condition_nodes.append(cond_node)
+            g.remove((node,db.RITOU['要因とする'],None))
+            for cond_node in dict.fromkeys(condition_nodes):
+                g.add((node,db.RITOU['要因とする'],cond_node))
         db.validate_entity(g,node)
         db.save_graph(g)
         return {'ok':True,'issue_id':issue_id,'revision':revision(g,node)}

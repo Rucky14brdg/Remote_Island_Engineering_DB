@@ -4,8 +4,10 @@ import unicodedata
 from collections import defaultdict, deque
 from urllib.parse import quote
 
-PRIMARY_TYPES = {'Research', 'Issue', 'Technology', 'Resource', 'Target', 'User', 'Laboratory', 'ActorGroup'}
+PRIMARY_TYPES = {'Research', 'Issue', 'Condition', 'DesignDecision', 'Technology', 'Resource', 'Target', 'User', 'Laboratory', 'ActorGroup'}
 SUPPORT = {'根拠記述', '出典', '原資料', '原記事', '参加関係', '主体', '活動', '目指す', '実績を持つ',
+           '設計判断を持つ', '対象活動', '契機とする', '見直し元', '採用・展開先',
+           '直面する制約', '要因とする', '持つ条件', '資源側面',
            '参照資料', '記述対象', '関係先', '記録者', '作成者'}
 STOPWORDS = {'研究', '活動', '技術', '情報', '資料', '事例', '方法', '一覧', '比較', '関連', '内容', '質問',
              '何が', '教えて', '知りたい', '探して', '考えて', 'について', 'できる', 'あります', 'ください', '活用'}
@@ -37,6 +39,9 @@ def reference_title(entity, by_id):
     if 'Evidence' in entity.get('types', []):
         kind = (entity.get('literals', {}).get('記述区分') or ['記述'])[0]
         return kind + 'の出典付き記述'
+    if 'DesignDecision' in entity.get('types', []):
+        kind = (entity.get('literals', {}).get('判断区分') or ['設計判断'])[0]
+        return kind + 'の記録'
     return title
 
 
@@ -162,7 +167,7 @@ def search_subgraph_and_docs(keywords, all_data, context_ids=None, limit=56):
             matched_articles.add(a['id'])
     ranked_articles = sorted((a for a in articles if a['id'] in matched_articles),
                              key=lambda a: (-article_scores.get(a['id'], 0), a['id']))[:10]
-    order = {'Research': 0, 'Evidence': 1, 'Result': 2, 'Goal': 3, 'Source': 4, 'Participation': 5}
+    order = {'Research': 0, 'DesignDecision': 1, 'Condition': 2, 'Evidence': 3, 'Result': 4, 'Goal': 5, 'Source': 6, 'Participation': 7}
     result_entities = sorted((by_id[i] for i in selected if i not in article_ids),
         key=lambda e: (order.get(e.get('types', [''])[0], 6), -scores.get(e['id'], 0), e['id']))
     edges = [edge for edge in all_edges if edge[0] in selected and edge[2] in selected]
@@ -171,7 +176,7 @@ def search_subgraph_and_docs(keywords, all_data, context_ids=None, limit=56):
     for s, p, o in edges:
         if p in {'根拠記述', '記述対象', '記録者', '作成者', '出典', '原資料', '原記事', '研究について'}:
             continue
-        if not set(by_id[s].get('types', [])).intersection(PRIMARY_TYPES | {'Participation', 'Goal', 'Result'}):
+        if not set(by_id[s].get('types', [])).intersection(PRIMARY_TYPES | {'Participation', 'Goal', 'Result', 'DesignDecision', 'Condition'}):
             continue
         paths.append({'subject': {'id': s, 'title': reference_title(by_id[s], by_id), 'href': entity_href(by_id[s])},
                       'predicate': p, 'object': {'id': o, 'title': reference_title(by_id[o], by_id), 'href': entity_href(by_id[o])}})

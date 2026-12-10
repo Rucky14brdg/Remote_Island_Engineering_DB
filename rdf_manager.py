@@ -1,5 +1,6 @@
 from contextvars import ContextVar
 from tempfile import NamedTemporaryFile
+import os
 import re
 import json
 from datetime import datetime
@@ -12,13 +13,14 @@ RITOU = Namespace(BASE_URI)
 RDF_CLASS_URI = URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#Class")
 RDFS_CLASS_URI = RDFS.Class
 
-DATA_DIR = Path(__file__).parent / "data"
+_DEFAULT_DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR = Path(os.environ.get("RITOU_DATA_DIR", str(_DEFAULT_DATA_DIR))).resolve()
 TTL_PATH = DATA_DIR / "knowledge.ttl"
 ARTICLES_DIR = DATA_DIR / "articles"
 WIKI_DIR = DATA_DIR / "wiki"
 
 # スキーマ（設計）と事例データを別ファイルで管理する。
-SCHEMA_PATH = DATA_DIR / "schema.json"
+SCHEMA_PATH = _DEFAULT_DATA_DIR / "schema.json"
 SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 CLASS_INFO = SCHEMA["classes"]
 
@@ -54,6 +56,15 @@ PREDICATE_NATURAL_LABELS = {
     "関連する": {"outgoing": "関連する項目", "incoming": "関連している記事・項目"},
     "作成者": {"outgoing": "執筆・作成者", "incoming": "執筆した記事"},
     "外部リンク": {"outgoing": "関連リンク（GitHub・外部サイト等）", "incoming": "リンク元の項目"},
+    "持つ条件": {"outgoing": "地域の条件・制約", "incoming": "この条件を持つ地域・現場"},
+    "要因とする": {"outgoing": "背景にある地域条件・制約", "incoming": "この条件から生じている課題"},
+    "直面する制約": {"outgoing": "直面する条件・制約", "incoming": "この制約に直面する研究・活動"},
+    "資源側面": {"outgoing": "表裏一体となる資源", "incoming": "この資源と表裏一体となる条件・制約"},
+    "設計判断を持つ": {"outgoing": "設計判断・方針転換", "incoming": "対象となる研究・活動"},
+    "対象活動": {"outgoing": "対象となる研究・活動", "incoming": "この研究・活動における設計判断・転換"},
+    "契機とする": {"outgoing": "判断・転換の契機", "incoming": "この制約・結果・課題を契機とする設計判断"},
+    "見直し元": {"outgoing": "見直し・転換元の手法や対象", "incoming": "この手法・対象を見直した設計判断"},
+    "採用・展開先": {"outgoing": "採用・転換・展開先", "incoming": "この手法・対象を採用・展開した設計判断"},
 }
 
 LITERAL_PREDICATES = set(SCHEMA["attributes"])
@@ -254,8 +265,8 @@ def check_graph_permissions(graph, *, profile_subject=None):
     for source in (current, graph):
         protected.update(source.subjects(RDF.type, RITOU.Status))
     affiliation = RITOU['所属する']
-    # Evidence and participation indexes also change when ordinary records are added.
-    indexes = {RITOU['根拠記述'], RITOU['参加関係']}
+    # Evidence, participation, and design decision indexes also change when ordinary records are added.
+    indexes = {RITOU['根拠記述'], RITOU['参加関係'], RITOU['設計判断を持つ']}
     admin_node = RITOU[ADMIN_ENTITY_ID]
     profile_fields = {RITOU[key] for key in (
         '肩書', '概要', '研究キーワード', '基本情報タグ', '外部リンク', '活動を表示する所属組織'
@@ -581,6 +592,11 @@ def upsert_entity_with_relations(
                         "用いる": "Technology",
                         "所属する": "Laboratory",
                         "である": "Status",
+                        "持つ条件": "Condition",
+                        "要因とする": "Condition",
+                        "直面する制約": "Condition",
+                        "資源側面": "Resource",
+                        "対象活動": "Research",
                     }.get(pred)
                     if inferred_class:
                         g.add((o_node, RDF.type, URIRef(BASE_URI + inferred_class)))
@@ -608,6 +624,10 @@ def upsert_entity_with_relations(
         g.remove((None, RITOU['参加関係'], s_node))
         for activity in g.objects(s_node, RITOU['活動']):
             g.add((activity, RITOU['参加関係'], s_node))
+    if (s_node, RDF.type, RITOU.DesignDecision) in g:
+        g.remove((None, RITOU['設計判断を持つ'], s_node))
+        for activity in g.objects(s_node, RITOU['対象活動']):
+            g.add((activity, RITOU['設計判断を持つ'], s_node))
     if wiki_content is not None:
         check_wiki_permissions(clean_id)
     save_graph(g)
@@ -634,8 +654,8 @@ def validate_entity(g: Graph, node):
             spec = SCHEMA["attributes"].get(name)
             if spec and spec.get("enum") and str(o) not in spec["enum"]:
                 raise ValueError(f"{name}の値が不正です")
-            if "Result" in types and name == "種別" and str(o) not in {"実施実績", "評価結果"}:
-                raise ValueError("成果の種別は実施実績または評価結果を指定してください")
+            if "Result" in types and name == "種別" and str(o) not in {"実施実績", "評価結果", "失敗・未達", "継続課題"}:
+                raise ValueError("成果の種別は実施実績・評価結果・失敗・未達・継続課題のいずれかを指定してください")
         else:
             if name in SCHEMA['attributes']:
                 raise ValueError(f"{name}は文字属性です")
@@ -677,6 +697,9 @@ def validate_entity(g: Graph, node):
         for name in ['主体', '活動']:
             if len(list(g.objects(node, RITOU[name]))) != 1:
                 raise ValueError(f'参加記録の{name}は一つにしてください')
+    if 'DesignDecision' in types:
+        if len(list(g.objects(node, RITOU['対象活動']))) != 1:
+            raise ValueError('設計判断の対象活動は一つにしてください')
     if 'Laboratory' in types:
         # 所属先をたどって自分に戻る関係は、自己所属も含めて拒否する。
         pending = list(g.objects(node, RITOU['所属する']))

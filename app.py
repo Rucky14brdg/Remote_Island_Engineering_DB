@@ -101,14 +101,27 @@ class ActivityInput(BaseModel):
     summary: str = ""
     description: str = ""
     period: str = ""
-    status: Optional[Literal["進行中", "終了"]] = None
+    status: Optional[Literal["構想", "進行中", "実証", "運用", "分岐", "終了"]] = None
     goal: str = ""
+    livelihood: Optional[str] = None
+    stakeholders: Optional[str] = None
+    criteria: Optional[str] = None
     targets: List[str] = []
     issues: List[str] = []
+    conditions: Optional[List[str]] = None
     technologies: List[str] = []
     resources: List[str] = []
     participants: Optional[List[ParticipantInput]] = None
     external_links: List[str] = []
+
+
+class ConditionInput(BaseModel):
+    entity_id: str = ""
+    title: str
+    summary: str = ""
+    description: str = ""
+    condition_type: Literal["", "自然・地理", "インフラ・交通", "人口・暮らし", "体制・運用", "技術・物理"] = ""
+    resources: Optional[List[str]] = None
 
 
 class ProfileInput(BaseModel):
@@ -150,11 +163,17 @@ class ActivityRecordInput(BaseModel):
     article_revision: str = ""
     article_excerpt: str = ""
     source_title: str = ""
+    source_kind: str = "参考資料"
     source_url: str = ""
     source_published: str = ""
     source_description: str = ""
     source_locator: str = ""
     confirmation: str = "未確認"
+    decision_kind: str = "技術選択"
+    decision_trigger: str = ""
+    trigger_ids: List[str] = []
+    from_ids: List[str] = []
+    to_ids: List[str] = []
 
 
 class RelationItem(BaseModel):
@@ -297,6 +316,14 @@ async def save_portfolio_organization(body: OrganizationInput):
 async def api_save_activity_record(body: ActivityRecordInput):
     try:
         return {"ok": True, **activity_records.save_record(body)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/portfolio/condition")
+async def save_portfolio_condition(body: ConditionInput):
+    try:
+        return {"ok": True, "entity_id": portfolio.save_condition(body)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

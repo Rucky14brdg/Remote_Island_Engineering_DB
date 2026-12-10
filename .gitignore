@@ -20,6 +20,7 @@ htmlcov/
 # Local application data; keep only the shared schema
 /data/*
 !/data/schema.json
+/data_thesis_cases/
 /docs/evaluations/*.json
 /tmp/
 *.log

@@ -159,11 +159,17 @@ def save_activity(body):
         _literal(g, node, '進行状況', body.status or '進行中')
     for key, value in [('タイトル', body.title), ('概要', body.summary), ('実施時期', body.period)]:
         _literal(g, node, key, value)
+    for key, attr in [('支える暮らし・生業', 'livelihood'), ('当事者', 'stakeholders'), ('達成基準', 'criteria')]:
+        val = getattr(body, attr, None)
+        if val is not None:
+            _literal(g, node, key, val)
     for predicate, values, cls in [('対象とする', body.targets, 'Target'),
                                     ('解決を試みる', body.issues, 'Issue'),
                                     ('用いる', body.technologies, 'Technology'),
                                     ('活用する', body.resources, 'Resource')]:
         _relationships(g, node, predicate, values, cls)
+    if getattr(body, 'conditions', None) is not None:
+        _relationships(g, node, '直面する制約', body.conditions, 'Condition')
     # 従来の技術利用を、新しい述語へ置き換える（他の関係は保持）。
     for value in list(g.objects(node, db.RITOU['扱う'])):
         if (value, RDF.type, db.RITOU.Technology) in g:
@@ -248,3 +254,22 @@ def save_activity(body):
     _validate_and_save(g, touched)
     db.save_wiki_content(activity_id, body.description)
     return activity_id
+
+
+def save_condition(body):
+    if not body.title.strip():
+        raise ValueError('地域条件・制約の名称を入力してください')
+    g = db.load_graph()
+    condition_id = _name(body.entity_id) if body.entity_id else ''
+    node = _reference(g, condition_id or body.title, 'Condition')
+    _literal(g, node, 'タイトル', body.title)
+    _literal(g, node, '概要', body.summary)
+    _literal(g, node, '条件種別', body.condition_type)
+    if body.resources is not None:
+        _relationships(g, node, '資源側面', body.resources, 'Resource')
+    saved_id = db.node_to_id(node)
+    db.check_wiki_permissions(saved_id)
+    _validate_and_save(g, [node])
+    if body.description is not None:
+        db.save_wiki_content(saved_id, body.description)
+    return saved_id

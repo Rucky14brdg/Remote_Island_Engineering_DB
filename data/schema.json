@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "basis": "卒論第2章2.4・2.5節（具体的なクラス名・制約は実装上の設計判断）",
+  "version": 2,
+  "basis": "卒論第2・3章（島嶼性×工学設計の概念枠組みおよび4事例分析に基づく記録要件）",
   "classes": {
     "Target": {
       "label": "地域・現場（対象）",
@@ -20,6 +20,28 @@
         "背景条件"
       ]
     },
+    "Condition": {
+      "label": "地域条件・制約",
+      "short": "条件・制約",
+      "icon": "",
+      "color": "rose",
+      "description": "島の自然・インフラ・暮らし・運用上の具体的な条件や制約。複数課題・活動の共有ノードとして扱う。",
+      "form_attributes": [
+        "条件種別"
+      ]
+    },
+    "DesignDecision": {
+      "label": "設計判断・転換",
+      "short": "設計判断",
+      "icon": "",
+      "color": "indigo",
+      "description": "制約・失敗・観察を踏まえた技術選択、代替転換、用途展開、運用制度化の経緯。",
+      "form_attributes": [
+        "判断区分",
+        "契機・理由",
+        "活動時期"
+      ]
+    },
     "Research": {
       "label": "研究・活動",
       "short": "研究・活動",
@@ -29,7 +51,10 @@
       "form_attributes": [
         "実施時期",
         "進行状況",
-        "背景条件"
+        "背景条件",
+        "支える暮らし・生業",
+        "当事者",
+        "達成基準"
       ]
     },
     "Resource": {
@@ -441,7 +466,8 @@
       "domains": [
         "Evidence",
         "Result",
-        "Source"
+        "Source",
+        "DesignDecision"
       ],
       "ranges": [
         "User"
@@ -456,6 +482,94 @@
         "Article"
       ],
       "label": "記録の元になった記事"
+    },
+    "持つ条件": {
+      "domains": [
+        "Target"
+      ],
+      "ranges": [
+        "Condition"
+      ],
+      "label": "地域・現場が持つ条件"
+    },
+    "要因とする": {
+      "domains": [
+        "Issue"
+      ],
+      "ranges": [
+        "Condition"
+      ],
+      "label": "課題の要因となる地域条件"
+    },
+    "直面する制約": {
+      "domains": [
+        "Research"
+      ],
+      "ranges": [
+        "Condition"
+      ],
+      "label": "直面する条件・制約"
+    },
+    "資源側面": {
+      "domains": [
+        "Condition"
+      ],
+      "ranges": [
+        "Resource"
+      ],
+      "label": "表裏一体となる資源側面"
+    },
+    "設計判断を持つ": {
+      "domains": [
+        "Research"
+      ],
+      "ranges": [
+        "DesignDecision"
+      ],
+      "label": "設計判断・転換",
+      "derived": true
+    },
+    "対象活動": {
+      "domains": [
+        "DesignDecision"
+      ],
+      "ranges": [
+        "Research"
+      ],
+      "label": "対象となる研究・活動"
+    },
+    "契機とする": {
+      "domains": [
+        "DesignDecision"
+      ],
+      "ranges": [
+        "Condition",
+        "Result",
+        "Issue"
+      ],
+      "label": "判断・転換の契機"
+    },
+    "見直し元": {
+      "domains": [
+        "DesignDecision"
+      ],
+      "ranges": [
+        "Technology",
+        "Resource",
+        "Research"
+      ],
+      "label": "見直し・転換元の手法や対象"
+    },
+    "採用・展開先": {
+      "domains": [
+        "DesignDecision"
+      ],
+      "ranges": [
+        "Technology",
+        "Resource",
+        "Research"
+      ],
+      "label": "採用・転換・展開先の手法や対象"
     }
   },
   "attributes": {
@@ -559,6 +673,7 @@
         "未確認",
         "原資料確認済み",
         "二次資料で確認",
+        "口頭聞き取りで確認",
         "追加確認が必要"
       ]
     },
@@ -570,17 +685,30 @@
       "enum": [
         "資料の説明",
         "本研究の整理",
+        "制約・背景",
+        "設計判断・転換",
         "目標",
         "計画",
         "実施状況",
         "実施実績",
-        "評価結果"
+        "評価結果",
+        "失敗・未達",
+        "継続課題"
       ]
     },
     "進行状況": {
-      "domains": ["Research"],
+      "domains": [
+        "Research"
+      ],
       "kind": "literal",
-      "enum": ["進行中", "終了"]
+      "enum": [
+        "構想",
+        "進行中",
+        "実証",
+        "運用",
+        "分岐",
+        "終了"
+      ]
     },
     "実施時期": {
       "domains": [
@@ -618,7 +746,8 @@
         "Goal",
         "Result",
         "Participation",
-        "Research"
+        "Research",
+        "DesignDecision"
       ],
       "kind": "literal"
     },
@@ -680,7 +809,10 @@
       "enum": [
         "入力記録",
         "参考資料",
-        "記事記録"
+        "記事記録",
+        "一次公刊資料",
+        "公式文書・報告書",
+        "口頭聞き取り（未公刊）"
       ]
     },
     "記事版": {
@@ -777,6 +909,55 @@
         "Issue"
       ],
       "kind": "literal"
+    },
+    "支える暮らし・生業": {
+      "domains": [
+        "Research"
+      ],
+      "kind": "literal"
+    },
+    "当事者": {
+      "domains": [
+        "Research"
+      ],
+      "kind": "literal"
+    },
+    "達成基準": {
+      "domains": [
+        "Research"
+      ],
+      "kind": "literal"
+    },
+    "条件種別": {
+      "domains": [
+        "Condition"
+      ],
+      "kind": "literal",
+      "enum": [
+        "自然・地理",
+        "インフラ・交通",
+        "人口・暮らし",
+        "体制・運用",
+        "技術・物理"
+      ]
+    },
+    "判断区分": {
+      "domains": [
+        "DesignDecision"
+      ],
+      "kind": "literal",
+      "enum": [
+        "技術選択",
+        "代替転換",
+        "用途展開",
+        "運用・制度化"
+      ]
+    },
+    "契機・理由": {
+      "domains": [
+        "DesignDecision"
+      ],
+      "kind": "literal"
     }
   },
   "required": {
@@ -815,6 +996,14 @@
       "relations": [],
       "attributes": [
         "種別"
+      ]
+    },
+    "DesignDecision": {
+      "relations": [
+        "対象活動"
+      ],
+      "attributes": [
+        "判断区分"
       ]
     }
   }
