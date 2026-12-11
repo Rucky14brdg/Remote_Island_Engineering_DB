@@ -72,6 +72,17 @@ def linked_account(connection, person_id):
     return connection.execute('SELECT id, login_id FROM accounts WHERE person_id = ?', (person_id,)).fetchone()
 
 
+def person_login_ids():
+    path = db.DATA_DIR / 'accounts.sqlite3'
+    if not path.is_file():
+        return {}
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT person_id, login_id FROM accounts WHERE person_id IS NOT NULL AND login_id NOT LIKE ':%'"
+        ).fetchall()
+    return {row['person_id']: row['login_id'] for row in rows}
+
+
 def active_account(account):
     return account is not None and not account['login_id'].startswith(':')
 

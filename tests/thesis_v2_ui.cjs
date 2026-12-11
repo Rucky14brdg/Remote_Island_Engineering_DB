@@ -123,7 +123,6 @@ vm.runInContext(`
         type_info: { short: '設計判断' },
         literals: {
           タイトル: ['木炭EDLC街灯への代替転換'],
-          判断区分: ['代替転換'],
           '契機・理由': ['600℃付近での過熱停止'],
           説明: ['非常用照明へ機能を絞り込んだ。'],
           活動時期: ['2023年度'],
@@ -160,21 +159,32 @@ assert.match(element('main').innerHTML, /放置竹林の拡大/);
 assert.match(element('main').innerHTML, /可搬式ライフライン支援装置/);
 assert.match(element('main').innerHTML, /木炭EDLC街灯への代替転換/);
 
-// 3. DesignDecision詳細画面で見直し元→採用先が表示される
+// 3. DesignDecision詳細画面で内容メイン→理由の順、重複タグなし、見直し元→採用先が表示される
 vm.runInContext("renderEntity('dec_edlc');", context);
-assert.match(element('main').innerHTML, /代替転換/);
-assert.match(element('main').innerHTML, /600℃付近での過熱停止/);
-assert.match(element('main').innerHTML, /スターリングエンジン/);
-assert.match(element('main').innerHTML, /木炭EDLC街灯/);
+const decHtml = element('main').innerHTML;
+assert.match(decHtml, /DESIGN DECISION · 設計判断・転換/);
+assert.doesNotMatch(decHtml, /<span class="tag">設計判断・転換<\/span>/);
+assert.ok(decHtml.indexOf('非常用照明へ機能を絞り込んだ。') < decHtml.indexOf('600℃付近での過熱停止'));
+assert.match(decHtml, /スターリングエンジン/);
+assert.match(decHtml, /木炭EDLC街灯/);
 
-// 4. 研究ページに問題設定・達成基準・制約・設計判断の導線がある
+// 4. 研究ページに問題設定・達成基準・制約・設計判断の導線があり、4タブ＋概要下タイムライン＋研究ノート内のラベル絞り込みで閲覧できる
 vm.runInContext("researchView={id:'res_proj',tab:'overview'}; renderActivity('res_proj');", context);
 assert.match(element('main').innerHTML, /この研究での問題設定・達成基準/);
 assert.match(element('main').innerHTML, /災害時の避難生活/);
-vm.runInContext("researchView={id:'res_proj',tab:'results'}; renderActivity('res_proj');", context);
+assert.match(element('main').innerHTML, /id="research-timeline"/);
+assert.match(element('main').innerHTML, /木炭EDLC街灯への代替転換/);
+assert.doesNotMatch(element('main').innerHTML, /id="research-tab-results"/);
+vm.runInContext("researchView={id:'res_proj',tab:'articles'}; renderActivity('res_proj');", context);
 assert.match(element('main').innerHTML, /島の条件・制約/);
-assert.match(element('main').innerHTML, /設計判断・転換・代替転換/);
-assert.match(element('main').innerHTML, /設計判断の詳細を見る/);
+assert.match(element('main').innerHTML, /設計判断・転換/);
+assert.match(element('main').innerHTML, /class="record-entry note-record-card" href="#entity\/dec_edlc"/);
+assert.doesNotMatch(element('main').innerHTML, /設計判断の詳細を見る|整理した日時|確認状況：/);
+vm.runInContext("setResearchNoteFilter('res_proj', 'decision');", context);
+assert.match(element('main').innerHTML, /木炭EDLC街灯への代替転換/);
+vm.runInContext("setResearchNoteFilter('res_proj', 'failure');", context);
+assert.match(element('main').innerHTML, /「失敗・未達」の記録はまだありません/);
+vm.runInContext("setResearchNoteFilter('res_proj', 'all');", context);
 
 // 5. 研究編集画面では問題設定・島の条件が折りたたみ（漸進的開示）され、6段階の進行状況がある
 vm.runInContext("editor=activityModel(''); renderEditor();", context);
@@ -187,10 +197,14 @@ assert.doesNotMatch(element('main').innerHTML, /島嶼性区分/);
 vm.runInContext("renderIssueEditor('');", context);
 assert.doesNotMatch(element('main').innerHTML, /島嶼性区分|達成基準|支える暮らし/);
 
-// 7. 記録ダイアログで設計判断と資料区分（一次公刊・口頭聞き取り）が選択できる
+// 7. 記録ダイアログで設計判断（区分なし・見出し→内容→理由順）と資料区分（一次公刊・口頭聞き取り）が選択できる
 vm.runInContext("openActivityRecord('res_proj', 'decision');", context);
-assert.match(element('record-dialog-content').innerHTML, /判断・転換の区分/);
-assert.match(element('record-dialog-content').innerHTML, /口頭聞き取り（未公刊）/);
-assert.match(element('record-dialog-content').innerHTML, /口頭聞き取りで確認/);
+const dialogHtml = element('record-dialog-content').innerHTML;
+assert.doesNotMatch(dialogHtml, /判断・転換の区分|record-decision-kind/);
+assert.match(dialogHtml, /契機・判断の理由/);
+assert.ok(dialogHtml.indexOf('id="record-headline"') < dialogHtml.indexOf('id="record-content"'));
+assert.ok(dialogHtml.indexOf('id="record-content"') < dialogHtml.indexOf('id="record-decision-trigger"'));
+assert.match(dialogHtml, /口頭聞き取り（未公刊）/);
+assert.match(dialogHtml, /口頭聞き取りで確認/);
 
 console.log('Thesis v2 progressive UI (Condition, DesignDecision, failure/limitation, oral source): OK');

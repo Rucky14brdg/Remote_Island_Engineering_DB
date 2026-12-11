@@ -21,7 +21,6 @@ KINDS = {
 RESULT_KINDS = {'implementation', 'evaluation', 'failure', 'limitation'}
 CONFIRMATIONS = {'未確認', '原資料確認済み', '二次資料で確認', '口頭聞き取りで確認', '追加確認が必要'}
 SOURCE_KINDS = {'参考資料', '一次公刊資料', '公式文書・報告書', '口頭聞き取り（未公刊）'}
-DECISION_KINDS = {'技術選択', '代替転換', '用途展開', '運用・制度化'}
 
 
 def save_record(body):
@@ -158,15 +157,11 @@ def save_record(body):
     result = None
     decision = None
     if body.record_kind == 'decision':
-        decision_kind = (getattr(body, 'decision_kind', '') or '技術選択').strip()
-        if decision_kind not in DECISION_KINDS:
-            raise ValueError('設計判断の区分を選択してください')
         decision = db.RITOU['decision_' + uuid4().hex[:16]]
         g.add((decision, RDF.type, db.RITOU.DesignDecision))
         g.add((decision, db.RITOU['対象活動'], activity))
         g.add((activity, db.RITOU['設計判断を持つ'], decision))
         text(decision, 'タイトル', headline)
-        text(decision, '判断区分', decision_kind)
         text(decision, '契機・理由', getattr(body, 'decision_trigger', ''))
         text(decision, '概要', content)
         text(decision, '説明', content)

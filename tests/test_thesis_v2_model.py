@@ -189,7 +189,6 @@ class ThesisV2ModelTests(unittest.TestCase):
             json={
                 "activity_id": research_id,
                 "record_kind": "decision",
-                "decision_kind": "代替転換",
                 "decision_trigger": "スターリング発電の過熱停止により持続発電が困難と判明したため",
                 "headline": "非常用照明へ絞り込み木炭EDLC街灯へ転換",
                 "content": "50Wソーラーパネルと木炭EDLCを組み合わせた可動式LED街灯へ代替転換した。",
@@ -229,7 +228,11 @@ class ThesisV2ModelTests(unittest.TestCase):
         all_data = rdf_manager.get_all_data()
         by_id = {e["id"]: e for e in all_data["entities"]}
         dec_ent = by_id[dec_data["decision_id"]]
-        self.assertEqual(dec_ent["literals"]["判断区分"], ["代替転換"])
+        self.assertNotIn("判断区分", dec_ent["literals"])
+        self.assertEqual(
+            dec_ent["literals"]["契機・理由"],
+            ["スターリング発電の過熱停止により持続発電が困難と判明したため"],
+        )
         self.assertIn(
             {"predicate": "設計判断を持つ", "object_id": dec_data["decision_id"]},
             [{"predicate": o["predicate"], "object_id": o["object_id"]} for o in by_id[research_id]["outgoing"]],

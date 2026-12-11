@@ -40,8 +40,7 @@ def reference_title(entity, by_id):
         kind = (entity.get('literals', {}).get('記述区分') or ['記述'])[0]
         return kind + 'の出典付き記述'
     if 'DesignDecision' in entity.get('types', []):
-        kind = (entity.get('literals', {}).get('判断区分') or ['設計判断'])[0]
-        return kind + 'の記録'
+        return '設計判断・転換の記録'
     return title
 
 

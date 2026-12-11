@@ -37,7 +37,6 @@
       "color": "indigo",
       "description": "制約・失敗・観察を踏まえた技術選択、代替転換、用途展開、運用制度化の経緯。",
       "form_attributes": [
-        "判断区分",
         "契機・理由",
         "活動時期"
       ]
@@ -941,18 +940,6 @@
         "技術・物理"
       ]
     },
-    "判断区分": {
-      "domains": [
-        "DesignDecision"
-      ],
-      "kind": "literal",
-      "enum": [
-        "技術選択",
-        "代替転換",
-        "用途展開",
-        "運用・制度化"
-      ]
-    },
     "契機・理由": {
       "domains": [
         "DesignDecision"
@@ -1002,9 +989,7 @@
       "relations": [
         "対象活動"
       ],
-      "attributes": [
-        "判断区分"
-      ]
+      "attributes": []
     }
   }
 }

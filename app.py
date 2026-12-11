@@ -169,7 +169,6 @@ class ActivityRecordInput(BaseModel):
     source_description: str = ""
     source_locator: str = ""
     confirmation: str = "未確認"
-    decision_kind: str = "技術選択"
     decision_trigger: str = ""
     trigger_ids: List[str] = []
     from_ids: List[str] = []
@@ -331,6 +330,13 @@ async def save_portfolio_condition(body: ConditionInput):
 @app.get("/api/data")
 async def api_get_data():
     data = rdf_manager.get_all_data()
+    login_ids = accounts.person_login_ids()
+    for user in data.get("users", []):
+        if user["id"] in login_ids:
+            user["login_id"] = login_ids[user["id"]]
+    for ent in data.get("entities", []):
+        if ent["id"] in login_ids and "User" in ent.get("types", []):
+            ent["login_id"] = login_ids[ent["id"]]
     data["admin_entity_id"] = rdf_manager.ADMIN_ENTITY_ID
     data["raw_turtle"] = rdf_manager.get_raw_turtle()
     return data
