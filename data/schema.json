@@ -37,7 +37,7 @@
       "color": "indigo",
       "description": "制約・失敗・観察を踏まえた技術選択、代替転換、用途展開、運用制度化の経緯。",
       "form_attributes": [
-        "契機・理由",
+        "契機理由",
         "活動時期"
       ]
     },
@@ -51,7 +51,7 @@
         "実施時期",
         "進行状況",
         "背景条件",
-        "支える暮らし・生業",
+        "支える暮らし",
         "当事者",
         "達成基準"
       ]
@@ -136,11 +136,11 @@
       "form_attributes": []
     },
     "Laboratory": {
-      "label": "組織・研究室",
-      "short": "研究室・組織",
+      "label": "組織（公認）・研究室",
+      "short": "組織（公認）",
       "icon": "",
       "color": "purple",
-      "description": "学校、自治体、研究室、運営組織など。既存IDを維持する。",
+      "description": "学校、自治体、研究室、公認の運営・協力組織など。管理者承認で登録・編集し、既存IDを維持する。",
       "form_attributes": []
     },
     "User": {
@@ -180,11 +180,11 @@
       "form_attributes": []
     },
     "ActorGroup": {
-      "label": "主体の集団",
-      "short": "集団",
+      "label": "チーム・集団",
+      "short": "チーム・集団",
       "icon": "",
       "color": "purple",
-      "description": "学生の集団や地域住民など。個人・組織・身分と区別する。",
+      "description": "プロジェクトチーム、学生集団、地域住民など。誰でも登録でき、必要に応じて管理者承認で組織（公認）へ昇格できる。",
       "form_attributes": []
     }
   },
@@ -559,7 +559,7 @@
       ],
       "label": "見直し・転換元の手法や対象"
     },
-    "採用・展開先": {
+    "採用展開先": {
       "domains": [
         "DesignDecision"
       ],
@@ -909,11 +909,12 @@
       ],
       "kind": "literal"
     },
-    "支える暮らし・生業": {
+    "支える暮らし": {
       "domains": [
         "Research"
       ],
-      "kind": "literal"
+      "kind": "literal",
+      "label": "支える暮らし・生業"
     },
     "当事者": {
       "domains": [
@@ -940,11 +941,12 @@
         "技術・物理"
       ]
     },
-    "契機・理由": {
+    "契機理由": {
       "domains": [
         "DesignDecision"
       ],
-      "kind": "literal"
+      "kind": "literal",
+      "label": "契機・理由"
     }
   },
   "required": {

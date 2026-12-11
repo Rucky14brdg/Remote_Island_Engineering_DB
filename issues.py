@@ -15,7 +15,7 @@ STATES = ['未整理', '相談受付', '調査・検討中', '取組中', '解�
 FIELDS = {'title':'タイトル', 'description':'説明', 'background':'背景条件',
           'desired_support':'希望する支援', 'status':'課題状況', 'category':'課題分野',
           'reporter_name':'投稿者名', 'reporter_role':'投稿者の立場'}
-_lock = RLock()
+_lock = db.graph_lock
 
 
 class ConflictError(ValueError):
@@ -100,7 +100,7 @@ class PlaceInput(BaseModel):
 
 
 def save_place(body: PlaceInput):
-    with _lock:
+    with db.graph_lock():
         g=db.load_graph()
         target_id=body.target_id or 'target_'+uuid4().hex[:16]
         node=db.RITOU[target_id]
@@ -143,7 +143,7 @@ def list_issues():
 
 def save_issue(body: IssueInput):
     # 一つの要求の検証が済むまでディスクには書かない。
-    with _lock:
+    with db.graph_lock():
         g=db.load_graph()
         issue_id=body.issue_id or 'issue_'+uuid4().hex[:16]
         node=db.RITOU[issue_id]

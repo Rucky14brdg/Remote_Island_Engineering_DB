@@ -53,7 +53,8 @@ class OrganizationPermissionsMiddleware:
             await self.app(scope, receive, send)
             return
         request = Request(scope)
-        permission = rdf_manager.can_manage_organizations.set(is_organization_admin(request))
+        is_admin = is_organization_admin(request) or accounts.is_admin_request(request)
+        permission = rdf_manager.can_manage_organizations.set(is_admin)
         token = rdf_manager.profile_session.set(
             request.cookies.get(accounts.COOKIE) if request.headers.get('X-Ritou-Account') == '1' else None
         )
@@ -83,9 +84,11 @@ async def organization_permission_error(_request: Request, exc: rdf_manager.Orga
 @app.get('/api/permissions')
 async def api_permissions():
     admin = rdf_manager.can_manage_organizations.get()
-    return JSONResponse({'organization_admin': admin,
-                         'admin_entity_id': rdf_manager.ADMIN_ENTITY_ID if admin else None},
-                        headers={'Cache-Control': 'no-store'})
+    payload = {'organization_admin': admin,
+               'admin_entity_id': rdf_manager.ADMIN_ENTITY_ID if admin else None}
+    if admin:
+        payload['pending_counts'] = accounts.pending_admin_counts()
+    return JSONResponse(payload, headers={'Cache-Control': 'no-store'})
 
 
 class ParticipantInput(BaseModel):
@@ -148,6 +151,11 @@ class OrganizationInput(BaseModel):
     external_links: List[str] = []
     member_ids: Optional[List[str]] = None
     child_organization_ids: Optional[List[str]] = None
+    promote_from_group: bool = False
+
+
+class OrganizationRequestInput(OrganizationInput):
+    note: str = ""
 
 
 class ActivityRecordInput(BaseModel):
@@ -173,6 +181,24 @@ class ActivityRecordInput(BaseModel):
     trigger_ids: List[str] = []
     from_ids: List[str] = []
     to_ids: List[str] = []
+
+
+class ActivityRecordUpdateInput(BaseModel):
+    headline: str = ""
+    record_kind: Optional[str] = None
+    content: str = ""
+    activity_period: str = ""
+    decision_trigger: str = ""
+    trigger_ids: Optional[List[str]] = None
+    from_ids: Optional[List[str]] = None
+    to_ids: Optional[List[str]] = None
+    source_locator: Optional[str] = None
+    confirmation: Optional[str] = None
+    source_title: Optional[str] = None
+    source_kind: Optional[str] = None
+    source_url: Optional[str] = None
+    source_published: Optional[str] = None
+    source_description: Optional[str] = None
 
 
 class RelationItem(BaseModel):
@@ -311,10 +337,60 @@ async def save_portfolio_organization(body: OrganizationInput):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/organization-requests")
+async def api_create_organization_request(body: OrganizationRequestInput, request: Request):
+    payload = body.model_dump(exclude={"note"})
+    item = accounts.create_organization_request(request, payload, note=body.note)
+    return JSONResponse({"ok": True, "request": item}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/organization-requests")
+async def api_list_organization_requests():
+    rdf_manager.require_organization_admin()
+    return JSONResponse(accounts.list_organization_requests(), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/organization-requests/mine")
+async def api_my_organization_requests(request: Request):
+    return JSONResponse(accounts.list_organization_requests(mine_for_request=request),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/organization-requests/{request_id}/{decision}")
+async def api_review_organization_request(request_id: str, decision: str):
+    try:
+        result = accounts.review_organization_request(
+            request_id,
+            decision,
+            apply_fn=lambda payload, promote_from_group=False: portfolio.save_organization(
+                OrganizationInput(**payload), promote_from_group=promote_from_group
+            ),
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/portfolio/activity-record")
 async def api_save_activity_record(body: ActivityRecordInput):
     try:
         return {"ok": True, **activity_records.save_record(body)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/portfolio/activity-record/{record_id}")
+async def api_update_activity_record(record_id: str, body: ActivityRecordUpdateInput):
+    try:
+        return {"ok": True, **activity_records.update_record(record_id, body)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/portfolio/activity-record/{record_id}")
+async def api_delete_activity_record(record_id: str):
+    try:
+        return {"ok": True, **activity_records.delete_record(record_id)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -331,12 +407,18 @@ async def save_portfolio_condition(body: ConditionInput):
 async def api_get_data():
     data = rdf_manager.get_all_data()
     login_ids = accounts.person_login_ids()
+    creators = accounts.actor_creators_map()
+    actor_types = {"User", "Laboratory", "ActorGroup"}
     for user in data.get("users", []):
         if user["id"] in login_ids:
             user["login_id"] = login_ids[user["id"]]
+        user["created_by"] = creators.get(user["id"], rdf_manager.ADMIN_ENTITY_ID)
     for ent in data.get("entities", []):
-        if ent["id"] in login_ids and "User" in ent.get("types", []):
+        types = set(ent.get("types", []))
+        if ent["id"] in login_ids and "User" in types:
             ent["login_id"] = login_ids[ent["id"]]
+        if types & actor_types:
+            ent["created_by"] = creators.get(ent["id"], rdf_manager.ADMIN_ENTITY_ID)
     data["admin_entity_id"] = rdf_manager.ADMIN_ENTITY_ID
     data["raw_turtle"] = rdf_manager.get_raw_turtle()
     return data
@@ -368,17 +450,23 @@ async def api_schema():
     return rdf_manager.SCHEMA
 
 
+@app.get("/api/ontology")
+async def api_ontology():
+    return PlainTextResponse(rdf_manager.export_ontology_turtle(), media_type="text/turtle; charset=utf-8")
+
+
 @app.post("/api/wiki")
 async def api_update_wiki(body: WikiUpdateInput):
-    rdf_manager.check_wiki_permissions(body.entity_id)
-    if body.summary is not None:
-        g = rdf_manager.load_graph()
-        s_node = rdf_manager.URIRef(rdf_manager.BASE_URI + body.entity_id.strip().lstrip(":"))
-        g.remove((s_node, rdf_manager.URIRef(rdf_manager.BASE_URI + "概要"), None))
-        if body.summary.strip():
-            g.add((s_node, rdf_manager.URIRef(rdf_manager.BASE_URI + "概要"), rdf_manager.Literal(body.summary.strip())))
-        rdf_manager.save_graph(g)
-    rdf_manager.save_wiki_content(body.entity_id, body.wiki_content)
+    with rdf_manager.graph_lock():
+        rdf_manager.check_wiki_permissions(body.entity_id)
+        if body.summary is not None:
+            g = rdf_manager.load_graph()
+            s_node = rdf_manager.URIRef(rdf_manager.BASE_URI + body.entity_id.strip().lstrip(":"))
+            g.remove((s_node, rdf_manager.URIRef(rdf_manager.BASE_URI + "概要"), None))
+            if body.summary.strip():
+                g.add((s_node, rdf_manager.URIRef(rdf_manager.BASE_URI + "概要"), rdf_manager.Literal(body.summary.strip())))
+            rdf_manager.save_graph(g)
+        rdf_manager.save_wiki_content(body.entity_id, body.wiki_content)
     return {"ok": True}
 
 

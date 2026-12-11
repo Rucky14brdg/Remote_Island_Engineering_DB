@@ -23,6 +23,7 @@ CONFIRMATIONS = {'未確認', '原資料確認済み', '二次資料で確認', 
 SOURCE_KINDS = {'参考資料', '一次公刊資料', '公式文書・報告書', '口頭聞き取り（未公刊）'}
 
 
+@db.serialized_write
 def save_record(body):
     g = db.load_graph()
     activity = db.RITOU[body.activity_id]
@@ -162,7 +163,7 @@ def save_record(body):
         g.add((decision, db.RITOU['対象活動'], activity))
         g.add((activity, db.RITOU['設計判断を持つ'], decision))
         text(decision, 'タイトル', headline)
-        text(decision, '契機・理由', getattr(body, 'decision_trigger', ''))
+        text(decision, '契機理由', getattr(body, 'decision_trigger', ''))
         text(decision, '概要', content)
         text(decision, '説明', content)
         text(decision, '活動時期', body.activity_period)
@@ -172,7 +173,7 @@ def save_record(body):
         link_specs = [
             ('契機とする', getattr(body, 'trigger_ids', []) or [], {'Condition', 'Result', 'Issue'}),
             ('見直し元', getattr(body, 'from_ids', []) or [], {'Technology', 'Resource', 'Research'}),
-            ('採用・展開先', getattr(body, 'to_ids', []) or [], {'Technology', 'Resource', 'Research'}),
+            ('採用展開先', getattr(body, 'to_ids', []) or [], {'Technology', 'Resource', 'Research'}),
         ]
         for predicate, ref_ids, allowed in link_specs:
             for ref_id in dict.fromkeys(str(v).strip().lstrip(':') for v in ref_ids if str(v).strip()):
@@ -221,3 +222,213 @@ def save_record(body):
         'decision_id': db.node_to_id(decision) if decision else None,
         'source_id': db.node_to_id(source),
     }
+
+
+def _set_literal(g, node, key, value):
+    g.remove((node, db.RITOU[key], None))
+    if value and str(value).strip():
+        g.add((node, db.RITOU[key], Literal(str(value).strip())))
+
+
+def _find_parent_activity_id(g, node):
+    for research in g.objects(node, db.RITOU['対象活動']):
+        if (research, RDF.type, db.RITOU.Research) in g:
+            return db.node_to_id(research)
+    for pred in ('設計判断を持つ', '実績を持つ', '根拠記述', '参照資料'):
+        for research in g.subjects(db.RITOU[pred], node):
+            if (research, RDF.type, db.RITOU.Research) in g:
+                return db.node_to_id(research)
+    target = g.value(node, db.RITOU['記述対象'])
+    if target is not None and target != node:
+        return _find_parent_activity_id(g, target)
+    return None
+
+
+@db.serialized_write
+def update_record(record_id: str, body):
+    clean_id = record_id.strip().lstrip(':')
+    if not clean_id:
+        raise ValueError('編集対象の記録IDを指定してください')
+    g = db.load_graph()
+    node = db.RITOU[clean_id]
+    types = {db.node_to_id(t) for t in g.objects(node, RDF.type)}
+    if not types:
+        raise ValueError('編集対象の記録が見つかりません')
+    touched = set()
+    now = datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds')
+
+    def sync_evidences(evidences, *, headline, content, period, kind_label=None):
+        for ev in evidences:
+            _set_literal(g, ev, 'タイトル', headline)
+            if str(g.value(ev, db.RITOU['対象述語']) or '') in db.SCHEMA['attributes']:
+                _set_literal(g, ev, '値', content)
+            _set_literal(g, ev, '記述内容', content)
+            _set_literal(g, ev, '活動時期', period)
+            if kind_label:
+                _set_literal(g, ev, '記述区分', kind_label)
+            source = g.value(ev, db.RITOU['出典'])
+            source_kind = str(g.value(source, db.RITOU['資料区分']) or '') if source else ''
+            if source_kind not in {'入力記録', '記事記録'}:
+                if getattr(body, 'confirmation', None) is not None:
+                    conf = body.confirmation.strip()
+                    if conf not in CONFIRMATIONS:
+                        raise ValueError('資料の確認状況を選択してください')
+                    _set_literal(g, ev, '確認状況', conf)
+                if getattr(body, 'source_locator', None) is not None:
+                    loc = body.source_locator.strip()
+                    if not loc:
+                        raise ValueError('資料の該当箇所を入力してください')
+                    _set_literal(g, ev, '該当箇所', loc)
+            touched.add(ev)
+
+    if 'Source' in types:
+        existing_kind = str(g.value(node, db.RITOU['資料区分']) or '')
+        if existing_kind in {'入力記録', '記事記録'}:
+            raise ValueError('入力記録や記事由来の自動資料は直接編集できません')
+        src_title = (getattr(body, 'source_title', None) or getattr(body, 'headline', '') or '').strip()
+        if not src_title:
+            raise ValueError('資料名を入力してください')
+        src_kind = (getattr(body, 'source_kind', None) or existing_kind or '参考資料').strip()
+        if src_kind not in SOURCE_KINDS:
+            raise ValueError('資料区分が不正です')
+        _set_literal(g, node, 'タイトル', src_title)
+        _set_literal(g, node, '資料区分', src_kind)
+        if getattr(body, 'source_published', None) is not None:
+            _set_literal(g, node, '発行時点', body.source_published)
+        if getattr(body, 'source_description', None) is not None:
+            _set_literal(g, node, '説明', body.source_description)
+        if getattr(body, 'source_url', None) is not None:
+            url = body.source_url.strip()
+            g.remove((node, db.RITOU['外部リンク'], None))
+            if url:
+                parsed = urlsplit(url)
+                if parsed.scheme not in {'http', 'https'} or not parsed.hostname:
+                    raise ValueError('資料のURLはhttp://またはhttps://で入力してください')
+                g.add((node, db.RITOU['外部リンク'], URIRef(url)))
+        touched.add(node)
+    else:
+        # If editing an Evidence attached to a Result or DesignDecision, edit the parent and sync together.
+        target_node = node
+        if 'Evidence' in types:
+            parent = g.value(node, db.RITOU['記述対象'])
+            parent_types = {db.node_to_id(t) for t in g.objects(parent, RDF.type)} if parent else set()
+            if 'DesignDecision' in parent_types or 'Result' in parent_types:
+                target_node = parent
+                types = parent_types
+
+        content = (getattr(body, 'content', '') or '').strip()
+        if not content:
+            raise ValueError('記録する内容を入力してください')
+        headline = (getattr(body, 'headline', '') or '').strip() or content.splitlines()[0][:60]
+        period = (getattr(body, 'activity_period', '') or '').strip()
+
+        if 'DesignDecision' in types:
+            _set_literal(g, target_node, 'タイトル', headline)
+            _set_literal(g, target_node, '概要', content)
+            _set_literal(g, target_node, '説明', content)
+            _set_literal(g, target_node, '契機理由', getattr(body, 'decision_trigger', '') or '')
+            _set_literal(g, target_node, '活動時期', period)
+            link_specs = [
+                ('契機とする', getattr(body, 'trigger_ids', None), {'Condition', 'Result', 'Issue'}),
+                ('見直し元', getattr(body, 'from_ids', None), {'Technology', 'Resource', 'Research'}),
+                ('採用展開先', getattr(body, 'to_ids', None), {'Technology', 'Resource', 'Research'}),
+            ]
+            for predicate, ref_ids, allowed in link_specs:
+                if ref_ids is None:
+                    continue
+                g.remove((target_node, db.RITOU[predicate], None))
+                for ref_id in dict.fromkeys(str(v).strip().lstrip(':') for v in ref_ids if str(v).strip()):
+                    ref_node = db.RITOU[ref_id]
+                    ref_types = {db.node_to_id(t) for t in g.objects(ref_node, RDF.type)}
+                    if not ref_types.intersection(allowed):
+                        raise ValueError(f'{predicate}に指定された項目が見つからないか種類が一致しません')
+                    g.add((target_node, db.RITOU[predicate], ref_node))
+            touched.add(target_node)
+            evidences = set(g.objects(target_node, db.RITOU['根拠記述'])) | set(g.subjects(db.RITOU['記述対象'], target_node))
+            sync_evidences(evidences, headline=headline, content=content, period=period)
+        elif 'Result' in types:
+            kind_key = getattr(body, 'record_kind', None)
+            kind_label = None
+            if kind_key:
+                if kind_key not in RESULT_KINDS:
+                    raise ValueError('ラベルは実施実績・評価結果・失敗・未達・継続課題から選択してください')
+                kind_label = KINDS[kind_key]
+                _set_literal(g, target_node, '種別', kind_label)
+            _set_literal(g, target_node, 'タイトル', headline)
+            _set_literal(g, target_node, '概要', content)
+            _set_literal(g, target_node, '説明', content)
+            _set_literal(g, target_node, '活動時期', period)
+            touched.add(target_node)
+            evidences = set(g.objects(target_node, db.RITOU['根拠記述'])) | set(g.subjects(db.RITOU['記述対象'], target_node))
+            sync_evidences(evidences, headline=headline, content=content, period=period, kind_label=kind_label)
+        elif 'Evidence' in types:
+            sync_evidences({target_node}, headline=headline, content=content, period=period)
+        else:
+            raise ValueError('この種類の項目はこのフォームから編集できません')
+
+    for item in touched:
+        db.validate_entity(g, item)
+    db.save_graph(g)
+    return {
+        'entity_id': db.node_to_id(node),
+        'activity_id': _find_parent_activity_id(g, node),
+        'updated_at': now,
+    }
+
+
+@db.serialized_write
+def delete_record(record_id: str):
+    clean_id = record_id.strip().lstrip(':')
+    if not clean_id:
+        raise ValueError('削除対象の記録IDを指定してください')
+    g = db.load_graph()
+    node = db.RITOU[clean_id]
+    types = {db.node_to_id(t) for t in g.objects(node, RDF.type)}
+    if not types:
+        raise ValueError('削除対象の記録が見つかりません')
+    activity_id = _find_parent_activity_id(g, node)
+    to_remove = set()
+    candidate_self_sources = set()
+
+    if 'Source' in types:
+        if any(True for _ in g.subjects(db.RITOU['出典'], node)):
+            raise ValueError('この資料を参照している研究ノートがあるため削除できません。先に該当の記録を削除してください')
+        to_remove.add(node)
+    elif 'DesignDecision' in types or 'Result' in types:
+        to_remove.add(node)
+        evidences = set(g.objects(node, db.RITOU['根拠記述'])) | set(g.subjects(db.RITOU['記述対象'], node))
+        for ev in evidences:
+            to_remove.add(ev)
+            for src in g.objects(ev, db.RITOU['出典']):
+                if str(g.value(src, db.RITOU['資料区分']) or '') == '入力記録':
+                    candidate_self_sources.add(src)
+    elif 'Evidence' in types:
+        to_remove.add(node)
+        for src in g.objects(node, db.RITOU['出典']):
+            if str(g.value(src, db.RITOU['資料区分']) or '') == '入力記録':
+                candidate_self_sources.add(src)
+        parent = g.value(node, db.RITOU['記述対象'])
+        if parent is not None:
+            parent_types = {db.node_to_id(t) for t in g.objects(parent, RDF.type)}
+            if parent_types & {'DesignDecision', 'Result'}:
+                other_evs = (set(g.objects(parent, db.RITOU['根拠記述'])) | set(g.subjects(db.RITOU['記述対象'], parent))) - {node}
+                if not other_evs:
+                    to_remove.add(parent)
+    else:
+        raise ValueError('この種類の項目はこの操作で削除できません')
+
+    affected = set()
+    for target in list(to_remove):
+        affected.update(g.subjects(None, target))
+        g.remove((target, None, None))
+        g.remove((None, None, target))
+    for src in candidate_self_sources:
+        if not any(True for _ in g.subjects(db.RITOU['出典'], src)):
+            g.remove((src, None, None))
+            g.remove((None, None, src))
+    affected -= to_remove
+    for subject in affected:
+        if any(True for _ in g.triples((subject, RDF.type, None))):
+            db.validate_entity(g, subject)
+    db.save_graph(g)
+    return {'deleted_id': clean_id, 'activity_id': activity_id}

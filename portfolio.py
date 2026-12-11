@@ -3,6 +3,7 @@ from uuid import uuid4
 from urllib.parse import quote
 from rdflib import RDF, Graph, Literal, URIRef
 import rdf_manager as db
+import accounts
 
 
 def _name(value):
@@ -63,12 +64,38 @@ def _external_links(g, node, values):
         g.add((node, db.RITOU['外部リンク'], URIRef(value)))
 
 
-def _validate_and_save(g, nodes):
+def _validate_and_save(g, nodes, *, retyped_actors=None):
     for node in set(nodes):
         db.validate_entity(g, node)
-    db.save_graph(g)
+    db.save_graph(g, retyped_actors=retyped_actors)
 
 
+def _resolve_existing_actor(g, name):
+    cleaned = _name(name)
+    if not cleaned:
+        return None
+    direct = next((s for s in g.subjects(RDF.type, None) if str(s) == db.BASE_URI + cleaned), None)
+    if direct is not None:
+        return direct
+    if '@' in cleaned:
+        _, _, handle = cleaned.rpartition('@')
+        handle_clean = handle.strip()
+        handle_lower = handle_clean.lower()
+        for person_id, login_id in accounts.person_login_ids().items():
+            if login_id.lower() == handle_lower:
+                node = db.RITOU[person_id]
+                if (node, RDF.type, db.RITOU.User) in g:
+                    return node
+        by_id = next((s for s in g.subjects(RDF.type, None) if str(s) == db.BASE_URI + handle_clean), None)
+        if by_id is not None:
+            return by_id
+    encoded = db.RITOU['named_' + quote(cleaned, safe='').replace('.', '%2E')]
+    if any(g.objects(encoded, RDF.type)):
+        return encoded
+    return None
+
+
+@db.serialized_write
 def save_profile(body):
     g = db.load_graph()
     node = _reference(g, body.entity_id, 'User')
@@ -110,15 +137,41 @@ def save_profile(body):
     return saved_id
 
 
-def save_organization(body):
+@db.serialized_write
+def save_organization(body, *, promote_from_group=False):
     db.require_organization_admin()
     if not body.name.strip():
         raise ValueError('組織名を入力してください')
     g = db.load_graph()
     existing = set(g.subjects(RDF.type, db.RITOU.Laboratory))
-    node = _reference(g, body.entity_id or body.name, 'Laboratory')
-    if not body.entity_id and node in existing:
-        raise ValueError('同名の組織が登録済みです。組織一覧から編集してください')
+    clean_name = _name(body.name)
+    promote = bool(promote_from_group or getattr(body, 'promote_from_group', False))
+    if not body.entity_id:
+        for org in existing:
+            org_title = str(g.value(org, db.RITOU['タイトル']) or db.node_to_id(org)).strip()
+            if db.node_to_id(org) == clean_name or org_title == clean_name:
+                raise ValueError('同名の組織が登録済みです。組織一覧から編集してください')
+        existing_any = next((s for s in g.subjects(RDF.type, None) if str(s) == db.BASE_URI + clean_name), None)
+        if existing_any is None:
+            encoded = db.RITOU['named_' + quote(clean_name, safe='').replace('.', '%2E')]
+            if any(g.objects(encoded, RDF.type)):
+                existing_any = encoded
+        target_id = 'org_' + uuid4().hex[:16] if existing_any is not None else clean_name
+        node = _reference(g, target_id, 'Laboratory')
+    elif promote:
+        node = db.RITOU[_name(body.entity_id)]
+        if (node, RDF.type, db.RITOU.ActorGroup) not in g:
+            raise ValueError('昇格対象のチーム・集団が見つかりません')
+        for org in existing:
+            if org == node:
+                continue
+            org_title = str(g.value(org, db.RITOU['タイトル']) or db.node_to_id(org)).strip()
+            if db.node_to_id(org) == clean_name or org_title == clean_name:
+                raise ValueError('同名の組織がすでに登録されています')
+        g.remove((node, RDF.type, db.RITOU.ActorGroup))
+        g.add((node, RDF.type, db.RITOU.Laboratory))
+    else:
+        node = _reference(g, body.entity_id, 'Laboratory')
     _literal(g, node, 'タイトル', body.name)
     _literal(g, node, '概要', body.summary)
     if body.affiliations is not None:
@@ -146,6 +199,7 @@ def save_organization(body):
     return saved_id
 
 
+@db.serialized_write
 def save_activity(body):
     if not body.title.strip():
         raise ValueError('研究・活動の名称を入力してください')
@@ -159,7 +213,7 @@ def save_activity(body):
         _literal(g, node, '進行状況', body.status or '進行中')
     for key, value in [('タイトル', body.title), ('概要', body.summary), ('実施時期', body.period)]:
         _literal(g, node, key, value)
-    for key, attr in [('支える暮らし・生業', 'livelihood'), ('当事者', 'stakeholders'), ('達成基準', 'criteria')]:
+    for key, attr in [('支える暮らし', 'livelihood'), ('当事者', 'stakeholders'), ('達成基準', 'criteria')]:
         val = getattr(body, attr, None)
         if val is not None:
             _literal(g, node, key, val)
@@ -188,6 +242,11 @@ def save_activity(body):
         # 根拠等から参照される可能性があるので目標自体は削除しない。
 
     # 省略時は既存の参加者を保持する。画面は読み込んだ参加者一覧を送る。
+    created_actor_ids = []
+    retyped_actors = set()
+    linked_nodes, current_owner = accounts.profile_ownership(db.profile_session.get())
+    is_admin = db.can_manage_organizations.get()
+    actor_class_uris = (db.RITOU.User, db.RITOU.Laboratory, db.RITOU.ActorGroup)
     if body.participants is not None:
         desired = {}
         for participant in body.participants:
@@ -208,8 +267,30 @@ def save_activity(body):
                 else:
                     g.add((actor, RDF.type, db.RITOU.User))
                     _literal(g, actor, '表示名', name)
+                    created_actor_ids.append(new_person_id)
             else:
-                actor = _reference(g, name, participant.actor_class)
+                existing_actor = _resolve_existing_actor(g, name)
+                existing_types = set(g.objects(existing_actor, RDF.type)) if existing_actor is not None else set()
+                existing_actor_cls = next((t for t in actor_class_uris if t in existing_types), None)
+                if existing_actor is not None and existing_actor_cls is not None:
+                    actor = existing_actor
+                    current_cls = db.node_to_id(existing_actor_cls)
+                    if participant.actor_class != current_cls:
+                        if actor in linked_nodes:
+                            raise ValueError('ID連携済みの確定個人の種類は変更できません')
+                        if current_cls == 'Laboratory' or participant.actor_class == 'Laboratory':
+                            if not is_admin:
+                                raise db.OrganizationPermissionError(db.ADMIN_REQUIRED)
+                        creator_id = accounts.actor_creator(db.node_to_id(actor))
+                        is_creator = current_owner is not None and db.node_to_id(current_owner) == creator_id
+                        if not (is_admin or is_creator):
+                            raise ValueError(f'「{name}」はすでに登録されているため、種類（個人・組織・集団）は変更できません')
+                        g.remove((actor, RDF.type, existing_actor_cls))
+                        g.add((actor, RDF.type, db.RITOU[participant.actor_class]))
+                        retyped_actors.add(actor)
+                else:
+                    actor = _reference(g, name, participant.actor_class)
+                    created_actor_ids.append(db.node_to_id(actor))
             actor_id = db.node_to_id(actor)
             if actor_id in desired:
                 raise ValueError('同じメンバーは一つの行にまとめてください')
@@ -251,11 +332,16 @@ def save_activity(body):
                 if db.node_to_id(actor) not in desired:
                     g.remove((actor, db.RITOU[predicate], node))
     db.check_wiki_permissions(activity_id)
-    _validate_and_save(g, touched)
+    _validate_and_save(g, touched, retyped_actors=retyped_actors)
+    if created_actor_ids:
+        creator_id = db.node_to_id(current_owner) if current_owner else db.ADMIN_ENTITY_ID
+        for created_id in dict.fromkeys(created_actor_ids):
+            accounts.record_actor_creator(created_id, creator_id)
     db.save_wiki_content(activity_id, body.description)
     return activity_id
 
 
+@db.serialized_write
 def save_condition(body):
     if not body.title.strip():
         raise ValueError('地域条件・制約の名称を入力してください')

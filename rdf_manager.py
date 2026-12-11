@@ -1,5 +1,12 @@
+from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None
 from tempfile import NamedTemporaryFile
+from threading import RLock, local
 import os
 import re
 import json
@@ -64,7 +71,15 @@ PREDICATE_NATURAL_LABELS = {
     "対象活動": {"outgoing": "対象となる研究・活動", "incoming": "この研究・活動における設計判断・転換"},
     "契機とする": {"outgoing": "判断・転換の契機", "incoming": "この制約・結果・課題を契機とする設計判断"},
     "見直し元": {"outgoing": "見直し・転換元の手法や対象", "incoming": "この手法・対象を見直した設計判断"},
-    "採用・展開先": {"outgoing": "採用・転換・展開先", "incoming": "この手法・対象を採用・展開した設計判断"},
+    "採用展開先": {"outgoing": "採用・転換・展開先", "incoming": "この手法・対象を採用・展開した設計判断"},
+}
+
+# 旧Turtleの述語ローカル名に含まれる中黒（U+30FB）はPN_LOCAL非準拠だったため、
+# 読み込み時に正規の述語ローカル名へ自動変換する。
+LEGACY_PREDICATE_RENAMES = {
+    "採用・展開先": "採用展開先",
+    "契機・理由": "契機理由",
+    "支える暮らし・生業": "支える暮らし",
 }
 
 LITERAL_PREDICATES = set(SCHEMA["attributes"])
@@ -109,7 +124,113 @@ def load_graph() -> Graph:
     g.bind("", RITOU)
     g.bind("rdf", RDF)
     g.parse(str(TTL_PATH), format="turtle")
+    for old_name, new_name in LEGACY_PREDICATE_RENAMES.items():
+        old_uri = RITOU[old_name]
+        new_uri = RITOU[new_name]
+        for s, _, o in list(g.triples((None, old_uri, None))):
+            g.remove((s, old_uri, o))
+            g.add((s, new_uri, o))
+        for s, _, _ in list(g.triples((None, RITOU['対象述語'], Literal(old_name)))):
+            g.remove((s, RITOU['対象述語'], Literal(old_name)))
+            g.add((s, RITOU['対象述語'], Literal(new_name)))
     return g
+
+
+ONTOLOGY_CLASS_SUPERCLASSES = {
+    "Target": ["schema:Place"],
+    "Condition": ["skos:Concept"],
+    "Issue": ["skos:Concept"],
+    "Research": ["prov:Activity", "schema:ResearchProject"],
+    "DesignDecision": ["prov:Activity"],
+    "Goal": ["skos:Concept"],
+    "Result": ["prov:Entity"],
+    "Technology": ["skos:Concept"],
+    "Resource": ["skos:Concept"],
+    "Laboratory": ["foaf:Organization", "prov:Organization"],
+    "ActorGroup": ["foaf:Group", "prov:Agent"],
+    "User": ["foaf:Person", "prov:Person"],
+    "Participation": ["prov:Association"],
+    "Status": ["skos:Concept"],
+    "Article": ["schema:Article", "prov:Entity"],
+    "Source": ["dcterms:BibliographicResource", "prov:Entity"],
+    "Evidence": ["prov:Entity"],
+    "ExternalLink": ["schema:WebPage"],
+}
+
+ONTOLOGY_PROPERTY_SUPERPROPS = {
+    "タイトル": ["dcterms:title", "rdfs:label"],
+    "表示名": ["foaf:name", "rdfs:label"],
+    "概要": ["dcterms:description"],
+    "説明": ["dcterms:description"],
+    "日付": ["dcterms:date"],
+    "更新日時": ["dcterms:modified"],
+    "作成者": ["dcterms:creator", "prov:wasAttributedTo"],
+    "記録者": ["prov:wasAttributedTo"],
+    "出典": ["dcterms:source", "prov:wasDerivedFrom"],
+    "原記事": ["prov:wasDerivedFrom"],
+    "原資料": ["prov:wasDerivedFrom"],
+    "見直し元": ["prov:wasRevisionOf"],
+    "採用展開先": ["prov:generated"],
+    "契機とする": ["prov:wasInfluencedBy"],
+    "所属する": ["schema:memberOf"],
+    "外部リンク": ["rdfs:seeAlso"],
+    "関連する": ["dcterms:relation"],
+}
+
+
+def export_ontology_turtle() -> str:
+    """Export schema.json as a W3C RDFS/OWL/PROV-O/DCTERMS-aligned Turtle ontology."""
+    lines = [
+        "@prefix : <https://example.org/ritou/> .",
+        "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .",
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+        "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+        "@prefix dcterms: <http://purl.org/dc/terms/> .",
+        "@prefix foaf: <http://xmlns.com/foaf/0.1/> .",
+        "@prefix prov: <http://www.w3.org/ns/prov#> .",
+        "@prefix schema: <https://schema.org/> .",
+        "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+        "",
+        "<https://example.org/ritou/> a owl:Ontology ;",
+        '    dcterms:title "離島工学知識基盤オントロジ"@ja ;',
+        '    rdfs:comment "離島における実践的工学研究・地域課題・制約・設計判断・根拠資料を構造化するRDF語彙。"@ja .',
+        "",
+        "# クラス定義",
+    ]
+    for cls_id, info in SCHEMA.get("classes", {}).items():
+        preds = ["a rdfs:Class, owl:Class"]
+        if info.get("label"):
+            preds.append(f"rdfs:label {Literal(info['label'], lang='ja').n3()}")
+        if info.get("description"):
+            preds.append(f"rdfs:comment {Literal(info['description'], lang='ja').n3()}")
+        for sup in ONTOLOGY_CLASS_SUPERCLASSES.get(cls_id, []):
+            preds.append(f"rdfs:subClassOf {sup}")
+        lines.append(f":{cls_id}\n    " + " ;\n    ".join(preds) + " .")
+    lines.append("\n# 関係（ObjectProperty）定義")
+    for rel_id, spec in SCHEMA.get("relations", {}).items():
+        preds = ["a rdf:Property, owl:ObjectProperty"]
+        label = spec.get("label") or PREDICATE_NATURAL_LABELS.get(rel_id, {}).get("outgoing") or rel_id
+        preds.append(f"rdfs:label {Literal(label, lang='ja').n3()}")
+        for sup in ONTOLOGY_PROPERTY_SUPERPROPS.get(rel_id, []):
+            preds.append(f"rdfs:subPropertyOf {sup}")
+        if spec.get("domains") and "*" not in spec["domains"] and len(spec["domains"]) == 1:
+            preds.append(f"rdfs:domain :{spec['domains'][0]}")
+        if spec.get("ranges") and "*" not in spec["ranges"] and len(spec["ranges"]) == 1:
+            preds.append(f"rdfs:range :{spec['ranges'][0]}")
+        lines.append(f":{rel_id}\n    " + " ;\n    ".join(preds) + " .")
+    lines.append("\n# 文字属性（DatatypeProperty）定義")
+    for attr_id, spec in SCHEMA.get("attributes", {}).items():
+        preds = ["a rdf:Property, owl:DatatypeProperty"]
+        label = spec.get("label") or attr_id
+        preds.append(f"rdfs:label {Literal(label, lang='ja').n3()}")
+        for sup in ONTOLOGY_PROPERTY_SUPERPROPS.get(attr_id, []):
+            preds.append(f"rdfs:subPropertyOf {sup}")
+        if spec.get("domains") and "*" not in spec["domains"] and len(spec["domains"]) == 1:
+            preds.append(f"rdfs:domain :{spec['domains'][0]}")
+        preds.append("rdfs:range xsd:string")
+        lines.append(f":{attr_id}\n    " + " ;\n    ".join(preds) + " .")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def node_to_id(node) -> str:
@@ -257,7 +378,7 @@ def protected_entities(graph):
     return set(graph.subjects(RDF.type, RITOU.Laboratory)) | {RITOU[ADMIN_ENTITY_ID]}
 
 
-def check_graph_permissions(graph, *, profile_subject=None):
+def check_graph_permissions(graph, *, profile_subject=None, retyped_actors=None):
     if can_manage_organizations.get():
         return
     current = load_graph()
@@ -271,8 +392,9 @@ def check_graph_permissions(graph, *, profile_subject=None):
     profile_fields = {RITOU[key] for key in (
         '肩書', '概要', '研究キーワード', '基本情報タグ', '外部リンク', '活動を表示する所属組織'
     )}
-    from accounts import profile_ownership
+    from accounts import profile_ownership, actor_creator
     linked, owned = profile_ownership(profile_session.get())
+    allowed_retypes = set(retyped_actors or ())
     for person in linked - {owned if owned == profile_subject else None}:
         if any(set(current.objects(person, field)) != set(graph.objects(person, field))
                for field in profile_fields):
@@ -288,7 +410,15 @@ def check_graph_permissions(graph, *, profile_subject=None):
             if before != after and not (is_new_person and predicate == RITOU['表示名'] and not before):
                 raise OrganizationPermissionError(ADMIN_REQUIRED)
         if (person, RDF.type, RITOU.User) in current and (person, RDF.type, RITOU.User) not in graph:
-            raise OrganizationPermissionError(ADMIN_REQUIRED)
+            can_creator_retype = (
+                person in allowed_retypes
+                and person not in linked
+                and person != admin_node
+                and owned is not None
+                and node_to_id(owned) == actor_creator(node_to_id(person))
+            )
+            if not can_creator_retype:
+                raise OrganizationPermissionError(ADMIN_REQUIRED)
     for candidate, other in ((current, graph), (graph, current)):
         if any(triple not in other for triple in candidate.triples((None, affiliation, None))):
             raise OrganizationPermissionError(ADMIN_REQUIRED)
@@ -322,15 +452,62 @@ def check_wiki_permissions(entity_id, *, profile_subject=None):
             raise OrganizationPermissionError(ADMIN_REQUIRED)
 
 
-def save_graph(g: Graph, *, profile_subject=None):
-    check_graph_permissions(g, profile_subject=profile_subject)
-    try:
-        turtle_text = serialize_clean_turtle(g)
-        serialized = Graph().parse(data=turtle_text, format="turtle")
-    except Exception as exc:
-        raise ValueError("項目の識別子または関係に使用できない文字が含まれています") from exc
-    check_graph_permissions(serialized, profile_subject=profile_subject)
-    _write_turtle(turtle_text)
+_GRAPH_RLOCK = RLock()
+_GRAPH_LOCK_STATE = local()
+
+
+@contextmanager
+def graph_lock():
+    """Serialize RDF read-modify-write transactions across threads and processes."""
+    with _GRAPH_RLOCK:
+        ensure_dirs()
+        lock_path = DATA_DIR / ".knowledge.lock"
+        stack = getattr(_GRAPH_LOCK_STATE, "stack", None)
+        if stack is None:
+            stack = []
+            _GRAPH_LOCK_STATE.stack = stack
+        already_held = any(path == lock_path for path, _ in stack)
+        fd = None
+        if not already_held:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+            except Exception:
+                os.close(fd)
+                raise
+        stack.append((lock_path, fd))
+        try:
+            yield
+        finally:
+            _, held_fd = stack.pop()
+            if held_fd is not None:
+                try:
+                    if fcntl is not None:
+                        fcntl.flock(held_fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(held_fd)
+
+
+def serialized_write(fn):
+    """Decorator that serializes RDF read-modify-write functions under graph_lock()."""
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        with graph_lock():
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+def save_graph(g: Graph, *, profile_subject=None, retyped_actors=None):
+    with graph_lock():
+        check_graph_permissions(g, profile_subject=profile_subject, retyped_actors=retyped_actors)
+        try:
+            turtle_text = serialize_clean_turtle(g)
+            serialized = Graph().parse(data=turtle_text, format="turtle")
+        except Exception as exc:
+            raise ValueError("項目の識別子または関係に使用できない文字が含まれています") from exc
+        check_graph_permissions(serialized, profile_subject=profile_subject, retyped_actors=retyped_actors)
+        _write_turtle(turtle_text)
 
 
 def _write_turtle(text):
@@ -352,22 +529,23 @@ def get_raw_turtle() -> str:
 
 def save_raw_turtle(raw_text: str) -> Tuple[bool, str]:
     require_organization_admin()
-    g = Graph()
-    try:
-        g.parse(data=raw_text, format="turtle")
-    except Exception as e:
-        return False, f"Turtle構文エラー: {str(e)}"
-    try:
-        for subject in set(g.subjects()):
-            if not str(subject).startswith(BASE_URI):
-                continue
-            if any(is_class_uri(t) for t in g.objects(subject, RDF.type)):
-                continue
-            validate_entity(g, subject)
-    except ValueError as e:
-        return False, f"スキーマ検証エラー: {e}"
-    _write_turtle(raw_text)
-    return True, "保存しました"
+    with graph_lock():
+        g = Graph()
+        try:
+            g.parse(data=raw_text, format="turtle")
+        except Exception as e:
+            return False, f"Turtle構文エラー: {str(e)}"
+        try:
+            for subject in set(g.subjects()):
+                if not str(subject).startswith(BASE_URI):
+                    continue
+                if any(is_class_uri(t) for t in g.objects(subject, RDF.type)):
+                    continue
+                validate_entity(g, subject)
+        except ValueError as e:
+            return False, f"スキーマ検証エラー: {e}"
+        _write_turtle(raw_text)
+        return True, "保存しました"
 
 
 def get_wiki_content(entity_id: str) -> str:
@@ -552,88 +730,89 @@ def upsert_entity_with_relations(
     clean_id = entity_id.strip().lstrip(":")
     if not clean_id:
         return
-    g = load_graph()
-    s_node = URIRef(BASE_URI + clean_id)
+    with graph_lock():
+        g = load_graph()
+        s_node = URIRef(BASE_URI + clean_id)
 
-    # フォームが編集する関係だけを置換し、出典・役割・文字属性を保持する。
-    predicates = replace_predicates
-    if predicates is None and replace_relations:
-        predicates = [r["predicate"] for r in (relations or [])]
-    for predicate in predicates or []:
-        g.remove((s_node, str_to_node(predicate), None))
+        # フォームが編集する関係だけを置換し、出典・役割・文字属性を保持する。
+        predicates = replace_predicates
+        if predicates is None and replace_relations:
+            predicates = [r["predicate"] for r in (relations or [])]
+        for predicate in predicates or []:
+            g.remove((s_node, str_to_node(predicate), None))
 
-    if entity_class:
-        g.add((s_node, RDF.type, URIRef(BASE_URI + entity_class.strip().lstrip(":"))))
+        if entity_class:
+            g.add((s_node, RDF.type, URIRef(BASE_URI + entity_class.strip().lstrip(":"))))
 
-    if summary is not None:
-        g.remove((s_node, URIRef(BASE_URI + "概要"), None))
-        if summary.strip():
-            g.add((s_node, URIRef(BASE_URI + "概要"), Literal(summary.strip())))
+        if summary is not None:
+            g.remove((s_node, URIRef(BASE_URI + "概要"), None))
+            if summary.strip():
+                g.add((s_node, URIRef(BASE_URI + "概要"), Literal(summary.strip())))
 
-    if relations:
-        for rel in relations:
-            pred = rel.get("predicate", "").strip().lstrip(":")
-            obj = rel.get("object", "").strip()
-            if not pred or not obj:
-                continue
-            p_node = str_to_node(pred, is_object=False)
-            o_node = str_to_node(obj, is_object=True, predicate_name=pred)
-            g.add((s_node, p_node, o_node))
+        if relations:
+            for rel in relations:
+                pred = rel.get("predicate", "").strip().lstrip(":")
+                obj = rel.get("object", "").strip()
+                if not pred or not obj:
+                    continue
+                p_node = str_to_node(pred, is_object=False)
+                o_node = str_to_node(obj, is_object=True, predicate_name=pred)
+                g.add((s_node, p_node, o_node))
 
-            # もし目的語にクラスがまだ無ければ、述語から推測されるクラスを自動付与して孤立を防ぐ
-            if isinstance(o_node, URIRef) and str(o_node).startswith(BASE_URI):
-                has_type = any(True for _ in g.triples((o_node, RDF.type, None)))
-                if not has_type:
-                    inferred_class = {
-                        "抱える": "Issue",
-                        "解決を試みる": "Issue",
-                        "対象とする": "Target",
-                        "活用する": "Resource",
-                        "用いる": "Technology",
-                        "所属する": "Laboratory",
-                        "である": "Status",
-                        "持つ条件": "Condition",
-                        "要因とする": "Condition",
-                        "直面する制約": "Condition",
-                        "資源側面": "Resource",
-                        "対象活動": "Research",
-                    }.get(pred)
-                    if inferred_class:
-                        g.add((o_node, RDF.type, URIRef(BASE_URI + inferred_class)))
+                # もし目的語にクラスがまだ無ければ、述語から推測されるクラスを自動付与して孤立を防ぐ
+                if isinstance(o_node, URIRef) and str(o_node).startswith(BASE_URI):
+                    has_type = any(True for _ in g.triples((o_node, RDF.type, None)))
+                    if not has_type:
+                        inferred_class = {
+                            "抱える": "Issue",
+                            "解決を試みる": "Issue",
+                            "対象とする": "Target",
+                            "活用する": "Resource",
+                            "用いる": "Technology",
+                            "所属する": "Laboratory",
+                            "である": "Status",
+                            "持つ条件": "Condition",
+                            "要因とする": "Condition",
+                            "直面する制約": "Condition",
+                            "資源側面": "Resource",
+                            "対象活動": "Research",
+                        }.get(pred)
+                        if inferred_class:
+                            g.add((o_node, RDF.type, URIRef(BASE_URI + inferred_class)))
 
-    if external_links is not None:
-        g.remove((s_node, URIRef(BASE_URI + "外部リンク"), None))
-        for link in external_links:
-            l_clean = link.strip()
-            if l_clean:
-                g.add((s_node, URIRef(BASE_URI + "外部リンク"), str_to_node(l_clean, is_object=True)))
+        if external_links is not None:
+            g.remove((s_node, URIRef(BASE_URI + "外部リンク"), None))
+            for link in external_links:
+                l_clean = link.strip()
+                if l_clean:
+                    g.add((s_node, URIRef(BASE_URI + "外部リンク"), str_to_node(l_clean, is_object=True)))
 
-    for key, value in (attributes or {}).items():
-        if key not in SCHEMA["attributes"]:
-            raise ValueError(f"未定義の文字属性です: {key}")
-        g.remove((s_node, RITOU[key], None))
-        if value.strip():
-            g.add((s_node, RITOU[key], Literal(value.strip())))
-    validate_entity(g, s_node)
-    # 記述・参加記録を入口の項目からたどれるよう、逆向きの索引を同期する。
-    if (s_node, RDF.type, RITOU.Evidence) in g:
-        g.remove((None, RITOU['根拠記述'], s_node))
-        for target in g.objects(s_node, RITOU['記述対象']):
-            g.add((target, RITOU['根拠記述'], s_node))
-    if (s_node, RDF.type, RITOU.Participation) in g:
-        g.remove((None, RITOU['参加関係'], s_node))
-        for activity in g.objects(s_node, RITOU['活動']):
-            g.add((activity, RITOU['参加関係'], s_node))
-    if (s_node, RDF.type, RITOU.DesignDecision) in g:
-        g.remove((None, RITOU['設計判断を持つ'], s_node))
-        for activity in g.objects(s_node, RITOU['対象活動']):
-            g.add((activity, RITOU['設計判断を持つ'], s_node))
-    if wiki_content is not None:
-        check_wiki_permissions(clean_id)
-    save_graph(g)
-    if wiki_content is not None:
-        save_wiki_content(clean_id, wiki_content)
-    return clean_id
+        for key, value in (attributes or {}).items():
+            if key not in SCHEMA["attributes"]:
+                raise ValueError(f"未定義の文字属性です: {key}")
+            g.remove((s_node, RITOU[key], None))
+            if value.strip():
+                g.add((s_node, RITOU[key], Literal(value.strip())))
+        validate_entity(g, s_node)
+        # 記述・参加記録を入口の項目からたどれるよう、逆向きの索引を同期する。
+        if (s_node, RDF.type, RITOU.Evidence) in g:
+            g.remove((None, RITOU['根拠記述'], s_node))
+            for target in g.objects(s_node, RITOU['記述対象']):
+                g.add((target, RITOU['根拠記述'], s_node))
+        if (s_node, RDF.type, RITOU.Participation) in g:
+            g.remove((None, RITOU['参加関係'], s_node))
+            for activity in g.objects(s_node, RITOU['活動']):
+                g.add((activity, RITOU['参加関係'], s_node))
+        if (s_node, RDF.type, RITOU.DesignDecision) in g:
+            g.remove((None, RITOU['設計判断を持つ'], s_node))
+            for activity in g.objects(s_node, RITOU['対象活動']):
+                g.add((activity, RITOU['設計判断を持つ'], s_node))
+        if wiki_content is not None:
+            check_wiki_permissions(clean_id)
+        save_graph(g)
+        if wiki_content is not None:
+            save_wiki_content(clean_id, wiki_content)
+        return clean_id
 
 
 def validate_entity(g: Graph, node):
@@ -715,17 +894,18 @@ def validate_entity(g: Graph, node):
 
 def delete_entity(entity_id: str):
     clean_id = entity_id.strip().lstrip(":")
-    g = load_graph()
-    node = URIRef(BASE_URI + clean_id)
-    affected = set(g.subjects(None, node)) - {node}
-    g.remove((node, None, None))
-    g.remove((None, None, node))
-    for subject in affected:
-        if any(True for _ in g.triples((subject, RDF.type, None))):
-            validate_entity(g, subject)
-    check_wiki_permissions(clean_id)
-    save_graph(g)
-    save_wiki_content(clean_id, "")
+    with graph_lock():
+        g = load_graph()
+        node = URIRef(BASE_URI + clean_id)
+        affected = set(g.subjects(None, node)) - {node}
+        g.remove((node, None, None))
+        g.remove((None, None, node))
+        for subject in affected:
+            if any(True for _ in g.triples((subject, RDF.type, None))):
+                validate_entity(g, subject)
+        check_wiki_permissions(clean_id)
+        save_graph(g)
+        save_wiki_content(clean_id, "")
 
 
 def save_article(article_id: str, title: str, article_type: str, content: str,

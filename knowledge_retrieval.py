@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 PRIMARY_TYPES = {'Research', 'Issue', 'Condition', 'DesignDecision', 'Technology', 'Resource', 'Target', 'User', 'Laboratory', 'ActorGroup'}
 SUPPORT = {'根拠記述', '出典', '原資料', '原記事', '参加関係', '主体', '活動', '目指す', '実績を持つ',
-           '設計判断を持つ', '対象活動', '契機とする', '見直し元', '採用・展開先',
+           '設計判断を持つ', '対象活動', '契機とする', '見直し元', '採用展開先',
            '直面する制約', '要因とする', '持つ条件', '資源側面',
            '参照資料', '記述対象', '関係先', '記録者', '作成者'}
 STOPWORDS = {'研究', '活動', '技術', '情報', '資料', '事例', '方法', '一覧', '比較', '関連', '内容', '質問',

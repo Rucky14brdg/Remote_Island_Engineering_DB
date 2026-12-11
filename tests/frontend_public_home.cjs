@@ -294,7 +294,7 @@ vm.runInContext(`
   entity('project').literals={タイトル:['海洋 & 通信の研究']};
   renderPortfolio('author');
 `,context);
-assert.match(element('main').innerHTML,/<a href="#entity\/school">/);
+assert.match(element('main').innerHTML,/<a [^>]*href="#entity\/school">/);
 assert.match(element('main').innerHTML,/弓削商船高等専門学校<\/a>/);
 const keywordHref='#activities?q='+encodeURIComponent('海洋 & 通信');
 assert.ok(element('main').innerHTML.includes('href="'+keywordHref+'"'));

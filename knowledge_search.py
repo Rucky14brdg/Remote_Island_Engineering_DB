@@ -76,7 +76,7 @@ class SearchTools:
         for aid,article in self.articles.items():
             self.by_id.setdefault(aid,{'id':aid,'types':['Article'],'literals':{'タイトル':[article['title']]},'outgoing':[],'wiki_content':''})
         graph=snapshot_graph(data)
-        text_predicates={uri(p) for p in ['紹介本文','本文','概要','説明','記述内容','値','契機・理由','達成基準','支える暮らし・生業','当事者']}
+        text_predicates={uri(p) for p in ['紹介本文','本文','概要','説明','記述内容','値','契機理由','達成基準','支える暮らし','当事者']}
         self.text_ids={str(subject).removeprefix('https://example.org/ritou/') for subject,predicate,obj in graph if predicate in text_predicates and str(obj)}
         self.nt=graph.serialize(format='nt')
         self.discovered=set();self.read_ids=set();self.research_participations={}
@@ -111,7 +111,7 @@ class SearchTools:
 ?entity a ?kind . {name_columns()}
 OPTIONAL {{?entity :紹介本文 ?intro}}
 OPTIONAL {{?entity :本文 ?body}}
-OPTIONAL {{?entity :契機・理由 ?trigger}}
+OPTIONAL {{?entity :契機理由 ?trigger}}
 OPTIONAL {{?entity :達成基準 ?criteria}}
 OPTIONAL {{?entity (:別名|:略称) ?alias}}
 FILTER(({contains('?name')}) || ({contains('?summary')}) || ({contains('COALESCE(?intro, "")')}) || ({contains('COALESCE(?body, "")')}) || ({contains('COALESCE(?trigger, "")')}) || ({contains('COALESCE(?criteria, "")')}) || ({contains('COALESCE(?alias, "")')}))
@@ -133,7 +133,7 @@ BIND(IF(({exact}),100,IF(({name_match}),60,IF(({contains('?summary')}),25,10))) 
                 ('?entity a :Research; :直面する制約 ?root','直面する条件・制約'),
                 ('?issue :要因とする ?root . ?entity a :Research; :解決を試みる ?issue','条件から生じる課題'),
                 ('?root :対象活動 ?entity . ?entity a :Research','設計判断の対象研究'),
-                ('?decision a :DesignDecision; :対象活動 ?entity . ?decision (:契機とする|:見直し元|:採用・展開先) ?root . ?entity a :Research','設計判断の関連研究'),
+                ('?decision a :DesignDecision; :対象活動 ?entity . ?decision (:契機とする|:見直し元|:採用展開先) ?root . ?entity a :Research','設計判断の関連研究'),
                 ('?entity a :Research . ?entity (:用いる|:扱う|:活用する) ?root','使う技術・資源'),
                 ('?entity a :Research . ?entity :参加関係/:主体 ?root','参加者'),
                 ('?entity a :Research . ?entity :参加関係/:主体/:所属する ?root','所属組織の参加者'),
@@ -144,8 +144,8 @@ BIND(IF(({exact}),100,IF(({name_match}),60,IF(({contains('?summary')}),25,10))) 
                 ('?entity a :Research . ?entity :根拠記述/:出典 ?root','研究の出典')],
             'issues':[('?root (:抱える|:解決を試みる) ?entity . ?entity a :Issue','現場・研究の課題'),('?entity a :Issue; :要因とする ?root','条件を要因とする課題'),('?root a :Issue . BIND(?root AS ?entity)','課題そのもの')],
             'conditions':[('?root (:直面する制約|:要因とする|:持つ条件|:契機とする) ?entity . ?entity a :Condition','関連する地域条件・制約'),('?root :解決を試みる/:要因とする ?entity . ?entity a :Condition','課題の背景にある地域条件'),('?entity a :Condition; :資源側面 ?root','資源と表裏の条件・制約'),('?root a :Condition . BIND(?root AS ?entity)','条件・制約そのもの')],
-            'decisions':[('?root :設計判断を持つ ?entity . ?entity a :DesignDecision','研究の設計判断・転換'),('?entity a :DesignDecision; :対象活動 ?root','研究の設計判断・転換'),('?entity a :DesignDecision . ?entity (:契機とする|:見直し元|:採用・展開先) ?root','契機・転換先となった設計判断'),('?root a :DesignDecision . BIND(?root AS ?entity)','設計判断そのもの')],
-            'technologies':[('?root (:用いる|:扱う|:活用する|:構成要素|:資源側面|:見直し元|:採用・展開先) ?entity . ?entity a ?t FILTER(?t IN (:Technology,:Resource))','使う技術・資源'),('?root a ?t FILTER(?t IN (:Technology,:Resource)) BIND(?root AS ?entity)','技術・資源そのもの')],
+            'decisions':[('?root :設計判断を持つ ?entity . ?entity a :DesignDecision','研究の設計判断・転換'),('?entity a :DesignDecision; :対象活動 ?root','研究の設計判断・転換'),('?entity a :DesignDecision . ?entity (:契機とする|:見直し元|:採用展開先) ?root','契機・転換先となった設計判断'),('?root a :DesignDecision . BIND(?root AS ?entity)','設計判断そのもの')],
+            'technologies':[('?root (:用いる|:扱う|:活用する|:構成要素|:資源側面|:見直し元|:採用展開先) ?entity . ?entity a ?t FILTER(?t IN (:Technology,:Resource))','使う技術・資源'),('?root a ?t FILTER(?t IN (:Technology,:Resource)) BIND(?root AS ?entity)','技術・資源そのもの')],
             'articles':[('?entity a :Article . ?entity (:研究について|:関連する) ?root','関連する記事'),('?root a :Article . BIND(?root AS ?entity)','記事そのもの')],
             'records':[('?root (:実績を持つ|:設計判断を持つ|:目指す|:根拠記述|:参照資料) ?entity','実績・設計判断・目標・根拠'),('?entity :記述対象 ?root','出典付きの記述'),('?root :根拠記述/:出典 ?entity','根拠の出典'),('?root :実績を持つ/:根拠記述/:出典 ?entity','実績の出典'),('?root :設計判断を持つ/:根拠記述/:出典 ?entity','設計判断の出典')],
             'members':[(
@@ -170,7 +170,7 @@ VALUES ?root {{{values(ids)}}}
         offsets=[offset+i*1400 for i in range(4)]
         return f'''SELECT ?entity ?predicate ?offset ?text ?total_length WHERE {{
 VALUES ?entity {{{values(ids)}}}
-VALUES ?predicate {{:紹介本文 :本文 :概要 :説明 :記述内容 :値 :契機・理由 :達成基準 :支える暮らし・生業 :当事者}}
+VALUES ?predicate {{:紹介本文 :本文 :概要 :説明 :記述内容 :値 :契機理由 :達成基準 :支える暮らし :当事者}}
 VALUES ?offset {{{' '.join(str(o) for o in offsets)}}}
 ?entity ?predicate ?full .
 BIND(STRLEN(STR(?full)) AS ?total_length)

@@ -131,7 +131,7 @@ class ThesisV2ModelTests(unittest.TestCase):
 
         all_data = rdf_manager.get_all_data()
         ent_by_id = {e["id"]: e for e in all_data["entities"]}
-        self.assertEqual(ent_by_id[r1_id]["literals"]["支える暮らし・生業"], ["里山・沿岸環境の維持"])
+        self.assertEqual(ent_by_id[r1_id]["literals"]["支える暮らし"], ["里山・沿岸環境の維持"])
         self.assertEqual(ent_by_id[r2_id]["literals"]["達成基準"], ["本人の操作なしで着用状態と異常を検知し陸上へ通知できること"])
 
         # AI検索ツールが Condition を起点に複数の研究と課題を横断取得できる
@@ -230,7 +230,7 @@ class ThesisV2ModelTests(unittest.TestCase):
         dec_ent = by_id[dec_data["decision_id"]]
         self.assertNotIn("判断区分", dec_ent["literals"])
         self.assertEqual(
-            dec_ent["literals"]["契機・理由"],
+            dec_ent["literals"]["契機理由"],
             ["スターリング発電の過熱停止により持続発電が困難と判明したため"],
         )
         self.assertIn(
@@ -251,7 +251,7 @@ class ThesisV2ModelTests(unittest.TestCase):
 
         read_doc = asyncio.run(tools.run("read_documents", {"ids": [dec_data["decision_id"]]}))
         fields = {row["predicate"]["value"].rsplit("/", 1)[-1] for row in read_doc["result"]["rows"]}
-        self.assertIn("契機・理由", fields)
+        self.assertIn("契機理由", fields)
 
     def test_simple_issue_submission_stays_frictionless_for_residents(self):
         # 住民はタイトルだけで困りごとを投稿でき、専門項目は一切求められない
@@ -260,6 +260,51 @@ class ThesisV2ModelTests(unittest.TestCase):
         listed = self.client.get("/api/issues").json()["items"]
         self.assertEqual(len(listed), 1)
         self.assertEqual(listed[0]["conditions"], [])
+
+    def test_concurrent_rdf_writes_legacy_predicate_migration_and_ontology_export(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from rdflib import Graph
+
+        # 1. 同時並列書き込みが排他制御によりロストアップデートを起こさないこと
+        def worker(idx):
+            rdf_manager.upsert_entity_with_relations(f"tech_concurrent_{idx}", "Technology", summary=f"技術{idx}")
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(worker, range(12)))
+        g = rdf_manager.load_graph()
+        for idx in range(12):
+            self.assertIn((rdf_manager.RITOU[f"tech_concurrent_{idx}"], rdf_manager.RDF.type, rdf_manager.RITOU.Technology), g)
+
+        # 2. 旧中黒述語を含むTurtleを読み込んでも自動正規化され、保存後はフルIRI述語が残らないこと
+        raw = rdf_manager.get_raw_turtle() + (
+            '\n:dec_legacy a :DesignDecision ;\n'
+            '    :タイトル "旧述語テスト" ;\n'
+            '    :対象活動 :research_legacy ;\n'
+            '    <https://example.org/ritou/契機・理由> "旧理由" ;\n'
+            '    <https://example.org/ritou/採用・展開先> :tech_concurrent_0 .\n'
+            ':research_legacy a :Research ;\n'
+            '    :タイトル "旧研究" ;\n'
+            '    <https://example.org/ritou/支える暮らし・生業> "漁業" .\n'
+        )
+        rdf_manager.TTL_PATH.write_text(raw, encoding="utf-8")
+        migrated = rdf_manager.load_graph()
+        self.assertEqual("旧理由", str(migrated.value(rdf_manager.RITOU["dec_legacy"], rdf_manager.RITOU["契機理由"])))
+        self.assertEqual("漁業", str(migrated.value(rdf_manager.RITOU["research_legacy"], rdf_manager.RITOU["支える暮らし"])))
+        self.assertIn((rdf_manager.RITOU["dec_legacy"], rdf_manager.RITOU["採用展開先"], rdf_manager.RITOU["tech_concurrent_0"]), migrated)
+        rdf_manager.save_graph(migrated)
+        saved_ttl = rdf_manager.get_raw_turtle()
+        self.assertNotIn("<https://example.org/ritou/契機・理由>", saved_ttl)
+        self.assertNotIn("<https://example.org/ritou/採用・展開先>", saved_ttl)
+        self.assertNotIn("<https://example.org/ritou/支える暮らし・生業>", saved_ttl)
+
+        # 3. /api/ontology がW3C標準語彙（RDFS/OWL/PROV-O/DCTERMS）対応の有効なTurtleを返すこと
+        ont_resp = self.client.get("/api/ontology")
+        self.assertEqual(ont_resp.status_code, 200)
+        self.assertIn("text/turtle", ont_resp.headers["content-type"])
+        ont_graph = Graph().parse(data=ont_resp.text, format="turtle")
+        self.assertGreater(len(ont_graph), 200)
+        self.assertIn("prov:Activity", ont_resp.text)
+        self.assertIn("dcterms:title", ont_resp.text)
 
 
 if __name__ == "__main__":

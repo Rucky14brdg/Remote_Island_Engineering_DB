@@ -102,6 +102,7 @@ def revision(g, article, content):
     return hashlib.sha256((triples + '\n' + content).encode()).hexdigest()
 
 
+@db.serialized_write
 def save_article(article_id, title, article_type, content, author=None, related_entities=None,
                  external_links=None, related_research=None, thumbnail_url=None, thumbnail_alt=None,
                  expected_revision=None, entry_point=None, context_id=None):

@@ -1,7 +1,9 @@
 """Keep credentials, sessions, and person ownership outside the public RDF graph."""
 from contextlib import contextmanager
+from datetime import datetime
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -9,6 +11,7 @@ import sqlite3
 import string
 import time
 import unicodedata
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -34,7 +37,8 @@ def connect(*, write=False):
             CREATE TABLE IF NOT EXISTS accounts (
                 id INTEGER PRIMARY KEY, login_id TEXT NOT NULL UNIQUE,
                 salt TEXT NOT NULL, password_hash TEXT NOT NULL,
-                person_id TEXT UNIQUE
+                person_id TEXT UNIQUE,
+                is_admin INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL, expires INTEGER NOT NULL
@@ -46,8 +50,23 @@ def connect(*, write=False):
                 id TEXT PRIMARY KEY, account_id INTEGER NOT NULL UNIQUE,
                 person_id TEXT, name TEXT NOT NULL, evidence TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS actor_creators (
+                entity_id TEXT PRIMARY KEY,
+                creator_person_id TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS organization_requests (
+                id TEXT PRIMARY KEY,
+                action TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                note TEXT NOT NULL,
+                requester_login_id TEXT NOT NULL,
+                requester_person_id TEXT,
+                created_at TEXT NOT NULL
+            );
         """)
         migrate_email_accounts(connection)
+        migrate_admin_role(connection)
         if write:
             connection.execute('BEGIN IMMEDIATE')
         with connection:
@@ -68,6 +87,72 @@ def migrate_email_accounts(connection):
             connection.execute('DROP TABLE IF EXISTS verification')
 
 
+def migrate_admin_role(connection):
+    columns = {row['name'] for row in connection.execute('PRAGMA table_info(accounts)')}
+    needs_column = 'is_admin' not in columns
+    admin_ids = sorted(configured_admin_login_ids())
+    if not needs_column:
+        placeholders = ','.join('?' for _ in admin_ids)
+        missing_flag = connection.execute(
+            f'SELECT 1 FROM accounts WHERE login_id IN ({placeholders}) AND is_admin = 0 LIMIT 1',
+            admin_ids,
+        ).fetchone()
+        if not missing_flag:
+            return
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        columns = {row['name'] for row in connection.execute('PRAGMA table_info(accounts)')}
+        if 'is_admin' not in columns:
+            connection.execute('ALTER TABLE accounts ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0')
+        placeholders = ','.join('?' for _ in admin_ids)
+        connection.execute(
+            f'UPDATE accounts SET is_admin = 1 WHERE login_id IN ({placeholders})',
+            admin_ids,
+        )
+
+
+def configured_admin_login_ids():
+    extra = {
+        item.strip().lower()
+        for item in os.environ.get('RITOU_ADMIN_LOGIN_IDS', '').split(',')
+        if item.strip()
+    }
+    return {ISHIBASHI_LOGIN_ID} | extra
+
+
+def account_is_admin(account):
+    if account is None:
+        return False
+    if account['login_id'].startswith(':'):
+        return False
+    return bool(account['is_admin']) or account['login_id'] in configured_admin_login_ids()
+
+
+def is_admin_request(request: Request) -> bool:
+    if request.method not in {'GET', 'HEAD', 'OPTIONS'} and request.headers.get('X-Ritou-Account') != '1':
+        return False
+    if not (db.DATA_DIR / 'accounts.sqlite3').is_file():
+        return False
+    token = request.cookies.get(COOKIE)
+    if not token:
+        return False
+    with connect() as connection:
+        account = current_account(connection, token)
+    return account_is_admin(account)
+
+
+def pending_admin_counts():
+    if not (db.DATA_DIR / 'accounts.sqlite3').is_file():
+        return {'claims': 0, 'organization_requests': 0}
+    with connect() as connection:
+        claims_count = connection.execute(
+            "SELECT COUNT(*) FROM claims JOIN accounts ON accounts.id = claims.account_id "
+            "WHERE accounts.login_id NOT LIKE ':%'"
+        ).fetchone()[0]
+        org_count = connection.execute('SELECT COUNT(*) FROM organization_requests').fetchone()[0]
+    return {'claims': int(claims_count), 'organization_requests': int(org_count)}
+
+
 def linked_account(connection, person_id):
     return connection.execute('SELECT id, login_id FROM accounts WHERE person_id = ?', (person_id,)).fetchone()
 
@@ -81,6 +166,161 @@ def person_login_ids():
             "SELECT person_id, login_id FROM accounts WHERE person_id IS NOT NULL AND login_id NOT LIKE ':%'"
         ).fetchall()
     return {row['person_id']: row['login_id'] for row in rows}
+
+
+def actor_creators_map():
+    path = db.DATA_DIR / 'accounts.sqlite3'
+    if not path.is_file():
+        return {}
+    with connect() as connection:
+        rows = connection.execute('SELECT entity_id, creator_person_id FROM actor_creators').fetchall()
+    return {row['entity_id']: row['creator_person_id'] for row in rows}
+
+
+def actor_creator(entity_id):
+    return actor_creators_map().get(entity_id, db.ADMIN_ENTITY_ID)
+
+
+def record_actor_creator(entity_id, creator_person_id=None):
+    owner_id = creator_person_id or db.ADMIN_ENTITY_ID
+    with connect(write=True) as connection:
+        connection.execute(
+            'INSERT OR IGNORE INTO actor_creators (entity_id, creator_person_id) VALUES (?, ?)',
+            (entity_id, owner_id),
+        )
+
+
+def backfill_actor_creators(entity_ids, default_creator=None):
+    owner_id = default_creator or db.ADMIN_ENTITY_ID
+    ids = [str(eid).strip() for eid in entity_ids if str(eid).strip()]
+    if not ids:
+        return
+    with connect(write=True) as connection:
+        connection.executemany(
+            'INSERT OR IGNORE INTO actor_creators (entity_id, creator_person_id) VALUES (?, ?)',
+            [(eid, owner_id) for eid in ids],
+        )
+
+
+def _format_org_request(row, graph):
+    payload = json.loads(row['payload_json'])
+    entity_id = row['entity_id'] or ''
+    current_name = ''
+    if entity_id:
+        node = db.RITOU[entity_id]
+        current_name = str(graph.value(node, db.RITOU['タイトル']) or entity_id)
+    requester_name = ''
+    if row['requester_person_id']:
+        pnode = db.RITOU[row['requester_person_id']]
+        requester_name = str(graph.value(pnode, db.RITOU['表示名']) or row['requester_person_id'])
+    return {
+        'id': row['id'],
+        'action': row['action'],
+        'entity_id': entity_id,
+        'current_name': current_name,
+        'payload': payload,
+        'note': row['note'],
+        'requester_login_id': row['requester_login_id'],
+        'requester_person_id': row['requester_person_id'],
+        'requester_name': requester_name,
+        'created_at': row['created_at'],
+    }
+
+
+def create_organization_request(request: Request, payload: dict, note: str = ''):
+    mutation(request)
+    name = str(payload.get('name') or '').strip()
+    if not name:
+        raise HTTPException(400, '組織名を入力してください')
+    entity_id = str(payload.get('entity_id') or '').strip().lstrip(':')
+    graph = db.load_graph()
+    existing_labs = set(graph.subjects(RDF.type, db.RITOU.Laboratory))
+    if entity_id:
+        node = db.RITOU[entity_id]
+        if (node, RDF.type, db.RITOU.Laboratory) in graph:
+            action = 'edit'
+        elif (node, RDF.type, db.RITOU.ActorGroup) in graph:
+            action = 'promote'
+            for org in existing_labs:
+                org_title = str(graph.value(org, db.RITOU['タイトル']) or db.node_to_id(org)).strip()
+                if db.node_to_id(org) == name or org_title == name:
+                    raise HTTPException(400, '同名の組織（公認）がすでに登録されています')
+        else:
+            raise HTTPException(400, '対象の組織またはチーム・集団が見つかりません')
+    else:
+        action = 'create'
+        for org in existing_labs:
+            org_title = str(graph.value(org, db.RITOU['タイトル']) or db.node_to_id(org)).strip()
+            if db.node_to_id(org) == name or org_title == name:
+                raise HTTPException(400, '同名の組織がすでに登録されています。組織ページから編集を申請してください')
+    for url in payload.get('external_links') or []:
+        url = str(url).strip()
+        if url and not url.startswith(('https://', 'http://')):
+            raise HTTPException(400, '関連リンクは http:// または https:// で入力してください')
+    now = datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds')
+    request_id = secrets.token_hex(12)
+    clean_payload = {
+        'entity_id': entity_id,
+        'name': name,
+        'summary': str(payload.get('summary') or ''),
+        'description': str(payload.get('description') or ''),
+        'affiliations': list(payload['affiliations']) if payload.get('affiliations') is not None else None,
+        'external_links': [str(v).strip() for v in (payload.get('external_links') or []) if str(v).strip()],
+        'member_ids': list(payload['member_ids']) if payload.get('member_ids') is not None else None,
+        'child_organization_ids': list(payload['child_organization_ids']) if payload.get('child_organization_ids') is not None else None,
+    }
+    with connect(write=True) as connection:
+        account = require_account(connection, request)
+        connection.execute(
+            'INSERT INTO organization_requests (id, action, entity_id, payload_json, note, requester_login_id, requester_person_id, created_at) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            (request_id, action, entity_id, json.dumps(clean_payload, ensure_ascii=False),
+             str(note or '').strip()[:1000], account['login_id'], account['person_id'], now),
+        )
+        row = connection.execute('SELECT * FROM organization_requests WHERE id = ?', (request_id,)).fetchone()
+    return _format_org_request(row, graph)
+
+
+def list_organization_requests(*, mine_for_request: Request = None):
+    if not (db.DATA_DIR / 'accounts.sqlite3').is_file():
+        return []
+    graph = db.load_graph()
+    with connect() as connection:
+        if mine_for_request is not None:
+            account = current_account(connection, mine_for_request.cookies.get(COOKIE))
+            if account is None:
+                return []
+            rows = connection.execute(
+                'SELECT * FROM organization_requests WHERE requester_login_id = ? ORDER BY created_at DESC',
+                (account['login_id'],),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                'SELECT * FROM organization_requests ORDER BY created_at DESC'
+            ).fetchall()
+    return [_format_org_request(row, graph) for row in rows]
+
+
+def review_organization_request(request_id: str, decision: str, *, apply_fn):
+    db.require_organization_admin()
+    if decision not in {'approve', 'reject'}:
+        raise HTTPException(404, '操作が見つかりません')
+    with connect(write=True) as connection:
+        row = connection.execute('SELECT * FROM organization_requests WHERE id = ?', (request_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, '対象の承認リクエストが見つかりません')
+        saved_id = None
+        if decision == 'approve':
+            payload = json.loads(row['payload_json'])
+            saved_id = apply_fn(payload, promote_from_group=(row['action'] == 'promote'))
+            if row['action'] in {'create', 'promote'} and saved_id:
+                owner_id = row['requester_person_id'] or db.ADMIN_ENTITY_ID
+                connection.execute(
+                    'INSERT OR IGNORE INTO actor_creators (entity_id, creator_person_id) VALUES (?, ?)',
+                    (saved_id, owner_id),
+                )
+        connection.execute('DELETE FROM organization_requests WHERE id = ?', (request_id,))
+    return {'ok': True, 'entity_id': saved_id}
 
 
 def active_account(account):
@@ -176,12 +416,13 @@ def start_session(connection, request, response, account_id):
                         secure=request.url.scheme == 'https', samesite='lax')
 
 
-def create_account(connection, login_id, salt, encoded_password, *, person_id=None):
+def create_account(connection, login_id, salt, encoded_password, *, person_id=None, is_admin=False):
     if connection.execute('SELECT 1 FROM accounts WHERE login_id = ?', (login_id,)).fetchone():
         raise HTTPException(409, 'このIDは登録済みです。ログイン画面からお進みください')
+    admin_flag = 1 if (is_admin or login_id in configured_admin_login_ids()) else 0
     return connection.execute(
-        'INSERT INTO accounts (login_id, salt, password_hash, person_id) VALUES (?, ?, ?, ?)',
-        (login_id, salt, encoded_password, person_id)
+        'INSERT INTO accounts (login_id, salt, password_hash, person_id, is_admin) VALUES (?, ?, ?, ?, ?)',
+        (login_id, salt, encoded_password, person_id, admin_flag)
     ).lastrowid
 
 
@@ -216,7 +457,7 @@ def setup_ishibashi(body: InitialPassword, request: Request):
             raise HTTPException(409, '石橋治樹のアカウントは設定済みです')
         if previous:
             connection.execute('UPDATE accounts SET person_id = NULL WHERE id = ?', (previous['id'],))
-        create_account(connection, ISHIBASHI_LOGIN_ID, salt, encoded_password, person_id=db.ADMIN_ENTITY_ID)
+        create_account(connection, ISHIBASHI_LOGIN_ID, salt, encoded_password, person_id=db.ADMIN_ENTITY_ID, is_admin=True)
     return {'ok': True}
 
 
@@ -259,8 +500,11 @@ def status(request: Request, response: Response):
             claim = connection.execute(
                 'SELECT id, account_id, person_id, name FROM claims WHERE account_id = ?', (account['id'],)
             ).fetchone()
+            is_admin = account_is_admin(account)
             result['account'] = {'login_id': account['login_id'], 'person_id': account['person_id'],
-                                 'claim': dict(claim) if claim else None}
+                                 'is_admin': is_admin, 'claim': dict(claim) if claim else None}
+            if is_admin:
+                result['pending_counts'] = pending_admin_counts()
     return result
 
 
@@ -347,20 +591,21 @@ async def review(claim_id: str, decision: str, request: Request):
             raise HTTPException(404, '申請が見つかりません')
         if decision == 'approve':
             person_id = row['person_id'] or 'person_' + row['id']
-            graph = db.load_graph()
-            node = db.RITOU[person_id]
-            if person_id == db.ADMIN_ENTITY_ID or (row['person_id'] and (node, RDF.type, db.RITOU.User) not in graph):
-                raise HTTPException(409, '対象の人物が見つかりません')
-            previous = linked_account(connection, person_id)
-            if active_account(previous):
-                raise HTTPException(409, 'すでに別のアカウントに紐づいています')
-            if previous:
-                connection.execute('UPDATE accounts SET person_id = NULL WHERE id = ?', (previous['id'],))
-            if not row['person_id'] and (node, RDF.type, db.RITOU.User) not in graph:
-                graph.add((node, RDF.type, db.RITOU.User))
-                graph.add((node, db.RITOU['表示名'], Literal(row['name'])))
-                db.validate_entity(graph, node)
-                db.save_graph(graph)
+            with db.graph_lock():
+                graph = db.load_graph()
+                node = db.RITOU[person_id]
+                if person_id == db.ADMIN_ENTITY_ID or (row['person_id'] and (node, RDF.type, db.RITOU.User) not in graph):
+                    raise HTTPException(409, '対象の人物が見つかりません')
+                previous = linked_account(connection, person_id)
+                if active_account(previous):
+                    raise HTTPException(409, 'すでに別のアカウントに紐づいています')
+                if previous:
+                    connection.execute('UPDATE accounts SET person_id = NULL WHERE id = ?', (previous['id'],))
+                if not row['person_id'] and (node, RDF.type, db.RITOU.User) not in graph:
+                    graph.add((node, RDF.type, db.RITOU.User))
+                    graph.add((node, db.RITOU['表示名'], Literal(row['name'])))
+                    db.validate_entity(graph, node)
+                    db.save_graph(graph)
             connection.execute('UPDATE accounts SET person_id = ? WHERE id = ?', (person_id, row['account_id']))
         connection.execute('DELETE FROM claims WHERE id = ?', (claim_id,))
     return {'ok': True}

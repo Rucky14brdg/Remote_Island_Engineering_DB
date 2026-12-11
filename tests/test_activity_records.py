@@ -105,3 +105,88 @@ class ActivityRecordTests(unittest.TestCase):
                 self.assertEqual(400, response.status_code)
                 self.assertEqual(200, (await client.get('/static/activity-records.js')).status_code)
         asyncio.run(run())
+
+    def test_update_and_delete_structured_records_and_sources(self):
+        # 1. DesignDecision をあとから編集して制約・見直し元・採用展開先を段階的に追加し、削除で根拠・自動入力資料も掃除する
+        db.upsert_entity_with_relations('cond_slope', 'Condition', attributes={'タイトル': '急勾配道路'})
+        db.upsert_entity_with_relations('tech_ground', 'Technology', attributes={'タイトル': '地面センサ'})
+        db.upsert_entity_with_relations('tech_wall', 'Technology', attributes={'タイトル': '壁面センサ'})
+        dec = self.save(
+            record_kind='decision', headline='設置位置の見直し',
+            content='地面から壁面へ変更した。', decision_trigger='道の真ん中に配線できない',
+            activity_period='2026年12月',
+        )
+        res = self.save(
+            record_kind='implementation', headline='初回試作',
+            content='ブレッドボードで試作した。', source_mode='new',
+            source_title='実験ノート1', source_locator='p.3', confirmation='原資料確認済み',
+        )
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+                # DesignDecision の段階的構造化（編集）
+                upd = await client.put(f"/api/portfolio/activity-record/{dec['decision_id']}", json={
+                    'headline': 'センサ設置位置を壁面へ変更',
+                    'content': '車両通過センサを地面から壁面へ移設した。',
+                    'decision_trigger': '道路中央への配線・給電が困難だったため',
+                    'activity_period': '2026年12月4日',
+                    'trigger_ids': ['cond_slope'],
+                    'from_ids': ['tech_ground'],
+                    'to_ids': ['tech_wall'],
+                })
+                self.assertEqual(200, upd.status_code, upd.text)
+                g = db.load_graph()
+                dnode = db.RITOU[dec['decision_id']]
+                enode = db.RITOU[dec['record_id']]
+                self.assertEqual('センサ設置位置を壁面へ変更', str(g.value(dnode, db.RITOU['タイトル'])))
+                self.assertEqual('道路中央への配線・給電が困難だったため', str(g.value(dnode, db.RITOU['契機理由'])))
+                self.assertIn((dnode, db.RITOU['契機とする'], db.RITOU['cond_slope']), g)
+                self.assertIn((dnode, db.RITOU['見直し元'], db.RITOU['tech_ground']), g)
+                self.assertIn((dnode, db.RITOU['採用展開先'], db.RITOU['tech_wall']), g)
+                self.assertEqual('車両通過センサを地面から壁面へ移設した。', str(g.value(enode, db.RITOU['記述内容'])))
+
+                # Result のラベル変更（実施実績→評価結果）と外部根拠の確認状況更新
+                upd_res = await client.put(f"/api/portfolio/activity-record/{res['result_id']}", json={
+                    'record_kind': 'evaluation',
+                    'headline': '初回試作の評価',
+                    'content': '検知率95%を確認した。',
+                    'activity_period': '2026年12月5日',
+                    'source_locator': 'p.4 表1',
+                    'confirmation': '二次資料で確認',
+                })
+                self.assertEqual(200, upd_res.status_code, upd_res.text)
+                g = db.load_graph()
+                rnode = db.RITOU[res['result_id']]
+                rev = db.RITOU[res['record_id']]
+                self.assertEqual('評価結果', str(g.value(rnode, db.RITOU['種別'])))
+                self.assertEqual('評価結果', str(g.value(rev, db.RITOU['記述区分'])))
+                self.assertEqual('p.4 表1', str(g.value(rev, db.RITOU['該当箇所'])))
+                self.assertEqual('二次資料で確認', str(g.value(rev, db.RITOU['確認状況'])))
+
+                # 参照されている外部資料は編集可能だが削除は拒否される
+                upd_src = await client.put(f"/api/portfolio/activity-record/{res['source_id']}", json={
+                    'source_title': '実験ノート1（改訂版）',
+                    'source_kind': '公式文書・報告書',
+                    'source_published': '2026年12月',
+                    'source_url': 'https://example.org/note1',
+                })
+                self.assertEqual(200, upd_src.status_code, upd_src.text)
+                self.assertEqual('実験ノート1（改訂版）', str(db.load_graph().value(db.RITOU[res['source_id']], db.RITOU['タイトル'])))
+                blocked_del = await client.delete(f"/api/portfolio/activity-record/{res['source_id']}")
+                self.assertEqual(400, blocked_del.status_code)
+
+                # DesignDecision 削除で紐づくEvidenceと自己入力Sourceも掃除される
+                del_dec = await client.delete(f"/api/portfolio/activity-record/{dec['decision_id']}")
+                self.assertEqual(200, del_dec.status_code, del_dec.text)
+                self.assertEqual(self.activity, del_dec.json()['activity_id'])
+                g = db.load_graph()
+                self.assertNotIn((dnode, RDF.type, db.RITOU.DesignDecision), g)
+                self.assertNotIn((enode, RDF.type, db.RITOU.Evidence), g)
+                self.assertNotIn((db.RITOU[dec['source_id']], RDF.type, db.RITOU.Source), g)
+
+                # Result 削除後は外部Sourceも参照ゼロになり削除できる
+                del_res = await client.delete(f"/api/portfolio/activity-record/{res['result_id']}")
+                self.assertEqual(200, del_res.status_code, del_res.text)
+                del_src = await client.delete(f"/api/portfolio/activity-record/{res['source_id']}")
+                self.assertEqual(200, del_src.status_code, del_src.text)
+        asyncio.run(run())
